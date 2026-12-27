@@ -794,7 +794,7 @@ const away = (() => {
     return own.length + extra.length ? { songs: shuffle([...own, ...extra]), mine: own.length } : null;
   }
   // --- Contul YouTube: conectare oficiala Google, doar citire. Permisiunea tine o ora si nu se salveaza; raman doar playlisturile. ---
-  const CLIENT = "", READ = "https://www.googleapis.com/auth/youtube.readonly", here = () => location.origin + location.pathname;
+  const CLIENT = "994878940485-87jknt1cu7olee4uhlja0fmmcn7o5l60.apps.googleusercontent.com", READ = "https://www.googleapis.com/auth/youtube.readonly", here = () => location.origin + location.pathname;
   function signIn() {
     const state = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, "0")).join(""); sessionStorage.setItem("cont", state);
     location.href = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({ client_id: CLIENT, redirect_uri: here(), response_type: "token", scope: READ, state, prompt: "select_account" });
