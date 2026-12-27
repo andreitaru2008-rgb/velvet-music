@@ -544,7 +544,7 @@
 <script>
 // Velvet oriunde: tine locul PC-ului. Pagina e chiar cea din aplicatie; cererile ei catre /api/ se raspund aici, iar muzica o canta playerul YouTube.
 const away = (() => {
-  const YT = "https://www.youtube.com", STORE = "velvet-muzica", KEYNAME = "velvet-cheie", FOUND = "velvet-cautari", TOPS = "velvet-topuri", MINE = "velvet-telefon", LOOKS = "velvet-aspect", DAY = 864e5;
+  const YT = "https://www.youtube.com", STORE = "velvet-muzica", KEYNAME = "velvet-cheie", FOUND = "velvet-cautari", TOPS = "velvet-topuri", MINE = "velvet-telefon", LINKED = "velvet-legate", LOOKS = "velvet-aspect", DAY = 864e5;
   const read = (name, none) => { try { return JSON.parse(localStorage.getItem(name)) ?? none; } catch { return none; } };
   const keep = (name, value) => { try { localStorage.setItem(name, JSON.stringify(value)); return true; } catch { return false; } };
   // Cheia site-ului e publica prin alegere si trebuie limitata din contul Google la adresa lui; cheia proprie a cuiva are intaietate.
@@ -587,7 +587,8 @@ const away = (() => {
   addEventListener("hashchange", receive);
 
   // --- Ce tine telefonul: playlisturi facute aici, aprecieri, istoric ---
-  const mine = { linked: [], lists: [], likes: {}, log: [], searches: [], session: null, volume: 100, ...read(MINE, {}) }, save = () => keep(MINE, mine);
+  const mine = { linked: [], lists: [], likes: {}, log: [], searches: [], session: null, volume: 100, ...read(MINE, {}) }, save = () => keep(MINE, { ...mine, linked: undefined }), saveLinked = () => keep(LINKED, mine.linked);
+  if (localStorage.getItem(LINKED)) mine.linked = read(LINKED, []); else if (mine.linked.length) saveLinked();
   const liked = id => mine.likes[id] ? mine.likes[id].on : !!lists.find(l => l.id === "LM")?.songs.some(s => s.id === id);
 
   // --- Fisierele mele: piese alese din telefon, tinute in browser; canta fara YouTube, fara videoclip si cu ecranul blocat ---
@@ -759,7 +760,7 @@ const away = (() => {
   }
   /** Piesele unui playlist sau album public; o citire de 50 de piese consuma o unitate din 10.000 pe zi, nu o cautare. */
   const read50 = new Map();
-  async function listSongs(id, most = 500) {
+  async function listSongs(id, most = 5000) {
     const had = read50.get(id); if (had && Date.now() - had.at < DAY / 4 && (had.songs.length < had.most || had.most >= most)) return had.songs; const songs = []; let page = "";
     do {
       const d = await google("playlistItems", { part: "snippet", playlistId: id, maxResults: "50", ...(page && { pageToken: page }) }); page = d.nextPageToken ?? "";
@@ -773,12 +774,12 @@ const away = (() => {
   async function addLink(link) {
     const id = link.trim().match(/(?:[?&]list=|^)([\w-]{10,64})(?:[&#\s]|$)/)?.[1]; if (!id || /^RD|^LM$|^WL$/.test(id)) return null;
     const [songs, d] = await Promise.all([listSongs(id), google("playlists", { part: "snippet", id })]); if (!songs.length) return null;
-    const l = { id, name: text(d.items?.[0]?.snippet?.title.replace(/^Album - /, "") ?? "Playlist", 120), songs: slim(songs), at: Date.now() }; mine.linked = [...mine.linked.filter(x => x.id !== id), l]; learn(l); return save() ? l : null;
+    const l = { id, name: text(d.items?.[0]?.snippet?.title.replace(/^Album - /, "") ?? "Playlist", 120), songs: slim(songs), at: Date.now() }; mine.linked = [...mine.linked.filter(x => x.id !== id), l]; learn(l); return saveLinked() ? l : null;
   }
   /** Ca pe PC, un playlist adaugat prin link se actualizeaza singur cand il deschizi. */
   async function freshen(id) {
     const l = mine.linked.find(x => x.id === id); if (!l || l.account || Date.now() - l.at < 3600000) return; l.at = Date.now();
-    try { const songs = await listSongs(id); if (songs.length) { l.songs = slim(songs); learn(l); save(); } } catch { /* ramane ce aveam */ }
+    try { const songs = await listSongs(id); if (songs.length) { l.songs = slim(songs); learn(l); saveLinked(); } } catch { /* ramane ce aveam */ }
   }
   // --- DJ automat: cate doua liste publice pentru fiecare stare, plus piesele tale de aceiasi artisti ---
   const MOODS = { chill: ["muzica chill relaxare romania", "chill|relax|linist|calm|lofi|lo-fi"], antrenament: ["muzica sala antrenament", "antren|sala|gym|workout|sport|fitness"], petrecere: ["muzica petrecere romania", "petrec|party|chef|club|dance"],
@@ -805,18 +806,21 @@ const away = (() => {
     if (!right || q.get("state") !== right) { toast("Conectarea nu a fost pornită de aici. Încearcă din nou."); return; }
     if (q.has("error")) { toast("Nu ai dat voie, deci nu am luat nimic."); return; }
     const token = q.get("access_token"); toast("Îți aduc playlisturile…", 60000);
-    const ask = async (path, query) => { const r = await real("https://www.googleapis.com/youtube/v3/" + path + "?" + new URLSearchParams(query), { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
-    const all = async (path, query, most) => { const out = []; let page = ""; do { const d = await ask(path, { ...query, maxResults: "50", ...(page && { pageToken: page }) }); out.push(...d.items ?? []); page = d.nextPageToken ?? ""; } while (page && out.length < most); return out; };
+    const ask = async (path, query, tries = 3) => { try { return await once(path, query); } catch (e) { if (tries < 2 || /^40[0134]$/.test(e.message)) throw e; await new Promise(r => setTimeout(r, 1200)); return ask(path, query, tries - 1); } };
+    const once = async (path, query) => { const r = await real("https://www.googleapis.com/youtube/v3/" + path + "?" + new URLSearchParams(query), { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
+    const all = async (path, query, most, tell) => { const out = []; let page = ""; do { const d = await ask(path, { ...query, maxResults: "50", ...(page && { pageToken: page }) }); out.push(...d.items ?? []); tell?.(d.items?.length ?? 0); page = d.nextPageToken ?? ""; } while (page && out.length < most); return out; };
     try {
       const own = (await all("playlists", { part: "snippet", mine: "true" }, 100)).filter(l => listId(l.id)).map(l => ({ id: l.id, name: text(l.snippet?.title, 120) })), got = []; let missed = 0;
-      for (const l of [{ id: "LL", name: "Apreciate pe YouTube" }, ...own]) try {
-        const songs = (await all("playlistItems", { part: "snippet", playlistId: l.id }, 500)).map(x => x.snippet).filter(s => goodId(s?.resourceId?.videoId) && s.videoOwnerChannelTitle).map(s => found(s.resourceId.videoId, { title: s.title, channelTitle: s.videoOwnerChannelTitle }));
-        if (songs.length) got.push({ id: l.id === "LL" ? "apreciate-youtube" : l.id, name: l.name, songs: slim(songs), at: Date.now(), account: true });
-      } catch { missed++; }
+      let count = 0, gone = 0; const wait = [{ id: "LL", name: "Apreciate pe YouTube" }, ...own], order = wait.map(l => l.id);
+      const worker = async () => { for (let l; l = wait.shift();) try {
+        const items = (await all("playlistItems", { part: "snippet", playlistId: l.id }, 5000, n => { count += n; toast(`Îți aduc playlisturile… ${count} piese`, 60000); })).map(x => x.snippet), good = items.filter(s => goodId(s?.resourceId?.videoId) && s.videoOwnerChannelTitle); gone += items.length - good.length;
+        if (good.length) got.push({ at: Date.now(), id: l.id === "LL" ? "apreciate-youtube" : l.id, name: l.name, songs: slim(good.map(s => found(s.resourceId.videoId, { title: s.title, channelTitle: s.videoOwnerChannelTitle }))), account: true });
+      } catch { missed++; } };
+      await Promise.all([worker(), worker(), worker()]); const place = l => order.indexOf(l.id === "apreciate-youtube" ? "LL" : l.id); got.sort((a, b) => place(a) - place(b));
       if (!got.length) { toast(missed ? "YouTube nu mi-a dat playlisturile. Încearcă din nou." : "Contul acesta nu are playlisturi cu piese."); return; }
       const before = mine.linked, ids = new Set(got.map(l => l.id)); mine.linked = [...before.filter(l => !ids.has(l.id) && !(l.account && !missed)), ...got];
-      if (!save()) { mine.linked = before; save(); toast("Telefonul nu are loc pentru toate playlisturile."); return; }
-      got.forEach(learn); toast(`Am adus ${got.length === 1 ? "un playlist" : got.length + " playlisturi"} din contul tău.`); go("Lists");
+      if (!saveLinked()) { mine.linked = before; saveLinked(); toast("Telefonul nu are loc pentru toate playlisturile."); return; }
+      got.forEach(learn); toast(`Am adus ${got.length === 1 ? "un playlist" : got.length + " playlisturi"} din contul tău, ${count - gone} piese.${gone ? ` ${gone} nu mai sunt pe YouTube.` : ""}${missed ? ` ${missed} nu s-au putut citi, apasă din nou.` : ""}`, 9000); go("Lists");
     } catch (e) { toast(e.message === "403" ? "Contul nu are canal YouTube sau accesul nu e permis." : "Nu am ajuns la YouTube. Încearcă din nou."); }
   }
   function askKey(q) {
@@ -876,7 +880,7 @@ const away = (() => {
     if (path === "/api/home/play" && listId(q.get("list")) && !["trending", "popular"].includes(q.get("list"))) return done(start(await listSongs(q.get("list"), 200), 0, mix));
     if (a === "dj") { const m = await mood(b); if (!m) return done(false); start(m.songs); return json({ total: m.songs.length, mine: m.mine }); }
     if (path === "/api/linked") { const l = await addLink(q.get("link")); return l ? json({ name: l.name }) : done(false); }
-    if (a === "linked") { mine.linked = mine.linked.filter(x => x.id !== b); return done(save()); }
+    if (a === "linked") { mine.linked = mine.linked.filter(x => x.id !== b); return done(saveLinked()); }
     if (path === "/api/synced/refresh" && q.has("list")) { await freshen(q.get("list")); return done(); }
     if (path === "/api/home/play") return done(start(q.get("list") === "popular" ? popular : await tops(), 0, mix));
     if (path === "/api/daily") return json(daily());
