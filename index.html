@@ -44,7 +44,7 @@
 </section>
 <main>
   <section id="viewLists"></section>
-  <section id="viewSearch" hidden><h2>Caută în muzica ta</h2><input id="query" type="search" placeholder="Piesă sau artist" aria-label="Piesă sau artist" autocomplete="off" enterkeyhint="search"><div id="found"></div></section>
+  <section id="viewSearch" hidden><h2>Caută</h2><input id="query" type="search" placeholder="Piesă sau artist" aria-label="Piesă sau artist" autocomplete="off" enterkeyhint="search"><div id="found"></div></section>
   <section id="viewPc" hidden></section>
 </main>
 <nav><button data-view="Lists"><svg viewBox="0 0 24 24"><path d="M3 6h12v2H3zm0 4h12v2H3zm0 4h8v2H3zm14-8v8.200a3 3 0 1 0 2 2.800V8h3V6z"/></svg>Muzica mea</button><button data-view="Search"><svg viewBox="0 0 24 24"><path d="M10 3a7 7 0 1 0 4.200 12.600l5.100 5.100 1.400-1.400-5.100-5.100A7 7 0 0 0 10 3zm0 2a5 5 0 1 1 0 10 5 5 0 0 1 0-10z"/></svg>Caută</button><button data-view="Pc"><svg viewBox="0 0 24 24"><path d="M3 4h18v12h-7v2h3v2H7v-2h3v-2H3zm2 2v8h14V6z"/></svg>PC</button></nav>
@@ -94,7 +94,7 @@ function go(index) {
     player.referrerPolicy = "strict-origin-when-cross-origin";
     player.onload = () => { clearInterval(ping); ping = setInterval(() => ready ? clearInterval(ping) : tell({ event: "listening" }), 300); }; $("frame").replaceChildren(player);
   } else ask("loadVideoById", id);
-  clearTimeout(nudge); nudge = setTimeout(() => { if (state !== 1 && state !== 3 && !document.hidden) toast("Atinge o dată videoclipul ca să pornească."); }, 4000);
+  clearTimeout(nudge); nudge = setTimeout(() => { if (state !== 1 && state !== 3 && !document.hidden) toast("Dacă rulează o reclamă, piesa pornește după ea. Altfel, apasă Redă."); }, 4000);
 }
 addEventListener("message", e => {
   if (e.origin !== YT || e.source !== player?.contentWindow) return;
@@ -139,8 +139,36 @@ $("query").oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout
   const q = $("query").value.trim(), words = plain(q).split(/\s+/).filter(Boolean), seen = new Set(), hits = []; $("found").replaceChildren(); if (!words.length) return;
   for (const l of data.lists) for (const s of l.songs) { if (seen.has(s[0])) continue; const t = plain(s[1] + " " + s[2]); if (words.every(w => t.includes(w))) { seen.add(s[0]); hits.push(s); } }
   $("found").append(make("p", { style: "margin:12px 0 6px", textContent: hits.length ? count(hits.length) : "Nu e în playlisturile tale." })); fill($("found"), hits, i => start(hits, i));
-  $("found").append(make("div", { className: "acts" }, make("a", { className: "big", textContent: "Caută pe YouTube Music", target: "_blank", rel: "noopener", href: "https://music.youtube.com/search?q=" + encodeURIComponent(q) })));
+  const more = make("div"); $("found").prepend(more); more.append(make("div", { className: "acts" }, make("button", { className: "big main", textContent: "Caută pe YouTube", onclick: () => online(q, more) })));
 }, 200); };
+$("query").onkeydown = e => { if (e.key !== "Enter") return; e.preventDefault(); const q = $("query").value.trim(); if (!q) return; $("query").blur(); clearTimeout(searchTimer); $("found").replaceChildren(make("div")); online(q, $("found").firstChild); };
+
+// --- Cautarea pe YouTube, prin serviciul oficial Google. Cheia e a utilizatorului si sta doar in browserul acesta. ---
+const KEY = "velvet-cheie", FOUND = "velvet-cautari", DAY = 864e5;
+const read = (name, none) => { try { return JSON.parse(localStorage.getItem(name)) ?? none; } catch { return none; } };
+const keep = (name, value) => { try { localStorage.setItem(name, JSON.stringify(value)); } catch { /* fara loc: cautarea merge si asa */ } };
+let ytKey = read(KEY, "");
+const decode = t => new DOMParser().parseFromString(String(t ?? ""), "text/html").documentElement.textContent;
+/** O cautare consuma din limita zilnica, deci porneste doar la apasare, iar raspunsurile se tin o zi. */
+async function online(q, box) {
+  if (!ytKey) { askKey(q, box); return; }
+  const id = plain(q), old = read(FOUND, []).filter(x => Date.now() - x.at < DAY), had = old.find(x => x.q === id); let songs = had?.songs;
+  if (!songs) {
+    box.replaceChildren(make("p", { textContent: "Caut pe YouTube…", style: "margin:12px 0" }));
+    const fail = (text, change) => box.replaceChildren(make("p", { textContent: text, style: "margin:12px 0" }), make("div", { className: "acts" }, make("button", { className: "big", textContent: change ? "Schimbă cheia" : "Încearcă din nou", onclick: () => change ? askKey(q, box) : online(q, box) })));
+    let r, d; try { r = await fetch("https://www.googleapis.com/youtube/v3/search?" + new URLSearchParams({ part: "snippet", type: "video", videoCategoryId: "10", videoEmbeddable: "true", maxResults: "25", q, key: ytKey }), { signal: AbortSignal.timeout(12000) }); d = await r.json(); } catch { fail("Nu am ajuns la YouTube. Verifică internetul."); return; }
+    if (!r.ok) { const why = JSON.stringify(d.error ?? ""); if (/quota|rateLimit/i.test(why)) fail("Ai terminat căutările gratuite pe azi. Playlisturile merg în continuare."); else if (/SERVICE_DISABLED|accessNotConfigured/.test(why)) fail("Cheia e bună, dar „YouTube Data API v3” nu e pornit în contul Google.", true); else if (/REFERRER/i.test(why)) fail("Cheia nu are voie de pe acest site. Verifică adresa pusă la restricții.", true); else if (/API_KEY|keyInvalid|API key/i.test(why)) fail("Cheia nu e bună. Copiaz-o din nou.", true); else fail("YouTube nu a răspuns cum trebuie. Încearcă iar."); return; }
+    songs = (d.items ?? []).filter(x => /^[\w-]{11}$/.test(x.id?.videoId)).map(x => [x.id.videoId, decode(x.snippet?.title), decode(x.snippet?.channelTitle).replace(/ - Topic$/, "")]);
+    keep(FOUND, [{ q: id, at: Date.now(), songs }, ...old].slice(0, 40));
+  }
+  if (!box.isConnected) return;
+  box.replaceChildren(make("h2", { textContent: "De pe YouTube" })); if (songs.length) fill(box, songs, i => start(songs, i)); else box.append(make("p", { textContent: "Nu am găsit nimic." }));
+}
+function askKey(q, box) {
+  const input = make("input", { id: "key", type: "password", placeholder: "Lipește cheia YouTube", autocomplete: "off" }); input.setAttribute("aria-label", "Cheia YouTube");
+  box.replaceChildren(make("div", { className: "box", style: "margin:12px 0" }, make("p", { textContent: "Ca să cauți orice piesă direct aici, pune o dată cheia ta gratuită de la Google. Rămâne doar în acest browser." }), input,
+    make("div", { className: "acts" }, make("button", { className: "big main", textContent: "Salvează și caută", onclick: () => { const v = input.value.trim(); if (!/^[\w-]{30,60}$/.test(v)) { toast("Nu pare o cheie întreagă."); return; } ytKey = v; keep(KEY, v); online(q, box); } }))));
+}
 
 // --- PC: merge doar acasa. Adresa sigura a PC-ului raspunde numai din aceeasi retea. ---
 let near = false;
