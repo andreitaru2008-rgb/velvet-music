@@ -768,7 +768,7 @@ const away = (() => {
     } while (page && songs.length < most);
     read50.set(id, { at: Date.now(), most, songs }); return songs;
   }
-  const slim = songs => songs.map(s => [s.id, s.title, s.artist, s.length]), linked = () => mine.linked.map(l => ({ id: l.id, name: l.name, songs: songsOf(l.songs), linked: true }));
+  const slim = songs => songs.map(s => [s.id, s.title, s.artist, s.length]), linked = () => mine.linked.filter(l => l.songs.length).map(l => ({ id: l.id, name: l.name, songs: songsOf(l.songs), linked: true }));
   function learn(l) { for (const s of songsOf(l.songs)) if (!library.has(s.id)) library.set(s.id, s); }
   for (const l of mine.linked) learn(l);
   async function addLink(link) {
@@ -794,34 +794,72 @@ const away = (() => {
     const own = shuffle([...library.values()].filter(s => !files.has(s.id) && (known.has(s.id) || named.has(s.id) || names(s).some(a => artists.has(a))))).slice(0, 32), extra = shuffle(pool.filter(s => !library.has(s.id))).slice(0, 45 - own.length);
     return own.length + extra.length ? { songs: shuffle([...own, ...extra]), mine: own.length } : null;
   }
-  // --- Contul YouTube: conectare oficiala Google, doar citire. Permisiunea tine o ora si nu se salveaza; raman doar playlisturile. ---
-  const CLIENT = "994878940485-87jknt1cu7olee4uhlja0fmmcn7o5l60.apps.googleusercontent.com", READ = "https://www.googleapis.com/auth/youtube.readonly", here = () => location.origin + location.pathname;
+  // --- Contul YouTube: conectare oficiala Google, doar citire. Permisiunea tine o ora si ramane doar in fila asta; pe telefon stau numele, poza si playlisturile. ---
+  const CLIENT = "994878940485-87jknt1cu7olee4uhlja0fmmcn7o5l60.apps.googleusercontent.com", READ = "https://www.googleapis.com/auth/youtube.readonly", ACC = "velvet-cont", PASS = "velvet-acces", LIKED = "apreciate-youtube", here = () => location.origin + location.pathname;
+  let acc = read(ACC, null), bringing = false, checked = 0, rest = 0;
+  const pass = () => { try { const p = JSON.parse(sessionStorage.getItem(PASS)); return p && p.until > Date.now() ? p.token : ""; } catch { return ""; } };
   function signIn() {
     const state = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, "0")).join(""); sessionStorage.setItem("cont", state);
-    location.href = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({ client_id: CLIENT, redirect_uri: here(), response_type: "token", scope: READ, state, prompt: "select_account" });
+    location.href = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({ client_id: CLIENT, redirect_uri: here(), response_type: "token", scope: READ, state, ...(!acc && { prompt: "select_account" }) });
   }
-  async function signedIn() {
+  function signedIn() {
     const q = new URLSearchParams(location.hash.slice(1)); if (!q.has("state") || !q.has("access_token") && !q.has("error")) return;
     history.replaceState(null, "", location.pathname); const right = sessionStorage.getItem("cont"); sessionStorage.removeItem("cont");
     if (!right || q.get("state") !== right) { toast("Conectarea nu a fost pornită de aici. Încearcă din nou."); return; }
     if (q.has("error")) { toast("Nu ai dat voie, deci nu am luat nimic."); return; }
-    const token = q.get("access_token"); toast("Îți aduc playlisturile…", 60000);
-    const ask = async (path, query, tries = 3) => { try { return await once(path, query); } catch (e) { if (tries < 2 || /^40[0134]$/.test(e.message)) throw e; await new Promise(r => setTimeout(r, 1200)); return ask(path, query, tries - 1); } };
-    const once = async (path, query) => { const r = await real("https://www.googleapis.com/youtube/v3/" + path + "?" + new URLSearchParams(query), { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
-    const all = async (path, query, most, tell) => { const out = []; let page = ""; do { const d = await ask(path, { ...query, maxResults: "50", ...(page && { pageToken: page }) }); out.push(...d.items ?? []); tell?.(d.items?.length ?? 0); page = d.nextPageToken ?? ""; } while (page && out.length < most); return out; };
+    sessionStorage.setItem(PASS, JSON.stringify({ token: q.get("access_token"), until: Date.now() + (Number(q.get("expires_in")) || 3600) * 1000 - 60000 })); bring(true);
+  }
+  function signOut() {
+    if (!confirm("Deconectezi contul YouTube? Playlisturile lui dispar de pe site, nu și din YouTube.")) return; const token = pass();
+    if (token) real("https://oauth2.googleapis.com/revoke?token=" + encodeURIComponent(token), { method: "POST", mode: "no-cors" }).catch(() => { });
+    sessionStorage.removeItem(PASS); localStorage.removeItem(ACC); acc = null; mine.linked = mine.linked.filter(l => !l.account); saveLinked(); loadLists();
+  }
+  /** Cu permisiune citeste tot contul; fara ea, prin cheia site-ului, doar playlisturile publice sau nelistate. */
+  async function yt(path, query, tries = 3) {
+    const token = pass(); if (!token) return google(path, query);
+    try { const r = await real("https://www.googleapis.com/youtube/v3/" + path + "?" + new URLSearchParams(query), { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(15000) }); if (r.status === 401) sessionStorage.removeItem(PASS); if (!r.ok) throw new Error(String(r.status)); return await r.json(); }
+    catch (e) { if (tries < 2 || /^40[0134]$/.test(e.message)) throw e; await new Promise(r => setTimeout(r, 1200)); return yt(path, query, tries - 1); }
+  }
+  async function every(path, query, most, tell) { const out = []; let page = ""; do { const d = await yt(path, { ...query, maxResults: "50", ...(page && { pageToken: page }) }); out.push(...d.items ?? []); tell?.(d.items?.length ?? 0); page = d.nextPageToken ?? ""; } while (page && out.length < most); return out; }
+  /** Intreaba intai doar cate piese are fiecare playlist (o cerere); citeste din nou numai ce s-a schimbat. */
+  async function bring(loud) {
+    if (bringing || !loud && (Date.now() < rest || !mine.linked.some(l => l.account))) return; bringing = true; checked = Date.now(); const full = !!pass(); if (loud) toast("Îți aduc playlisturile…", 60000);
     try {
-      const own = (await all("playlists", { part: "snippet", mine: "true" }, 100)).filter(l => listId(l.id)).map(l => ({ id: l.id, name: text(l.snippet?.title, 120) })), got = []; let missed = 0;
-      let count = 0, gone = 0; const wait = [{ id: "LL", name: "Apreciate pe YouTube" }, ...own], order = wait.map(l => l.id);
+      const mark = l => ({ id: l.id, name: text(l.snippet?.title, 120), sig: String(l.contentDetails?.itemCount ?? "") }); let now;
+      if (full) {
+        const [me, own, liked] = await Promise.all([yt("channels", { part: "snippet", mine: "true" }).catch(() => null), every("playlists", { part: "snippet,contentDetails", mine: "true" }, 200), yt("playlistItems", { part: "snippet", playlistId: "LL", maxResults: "1" }).catch(() => null)]);
+        const who = me?.items?.[0]?.snippet, photo = who?.thumbnails?.medium?.url ?? who?.thumbnails?.default?.url ?? ""; if (who) { acc = { name: text(who.title, 80), photo: /^https:\/\//.test(photo) ? photo : "" }; keep(ACC, acc); }
+        now = own.filter(l => listId(l.id)).map(mark); if (liked) now.unshift({ id: LIKED, name: "Apreciate pe YouTube", sig: liked.pageInfo?.totalResults + ":" + liked.items?.[0]?.snippet?.resourceId?.videoId });
+      } else {
+        const ids = mine.linked.filter(l => l.account && l.id !== LIKED).map(l => l.id), parts = []; for (let i = 0; i < ids.length; i += 50) parts.push(yt("playlists", { part: "snippet,contentDetails", id: ids.slice(i, i + 50).join(","), maxResults: "50" }));
+        now = (await Promise.all(parts)).flatMap(d => d.items ?? []).map(mark);
+      }
+      const had = new Map(mine.linked.map(l => [l.id, l])), wait = now.filter(l => loud || had.get(l.id)?.sig !== l.sig || !had.get(l.id)?.account), got = new Map(); let total = 0, gone = 0, missed = 0;
       const worker = async () => { for (let l; l = wait.shift();) try {
-        const items = (await all("playlistItems", { part: "snippet", playlistId: l.id }, 5000, n => { count += n; toast(`Îți aduc playlisturile… ${count} piese`, 60000); })).map(x => x.snippet), good = items.filter(s => goodId(s?.resourceId?.videoId) && s.videoOwnerChannelTitle); gone += items.length - good.length;
-        if (good.length) got.push({ at: Date.now(), id: l.id === "LL" ? "apreciate-youtube" : l.id, name: l.name, songs: slim(good.map(s => found(s.resourceId.videoId, { title: s.title, channelTitle: s.videoOwnerChannelTitle }))), account: true });
-      } catch { missed++; } };
-      await Promise.all([worker(), worker(), worker()]); const place = l => order.indexOf(l.id === "apreciate-youtube" ? "LL" : l.id); got.sort((a, b) => place(a) - place(b));
-      if (!got.length) { toast(missed ? "YouTube nu mi-a dat playlisturile. Încearcă din nou." : "Contul acesta nu are playlisturi cu piese."); return; }
-      const before = mine.linked, ids = new Set(got.map(l => l.id)); mine.linked = [...before.filter(l => !ids.has(l.id) && !(l.account && !missed)), ...got];
-      if (!saveLinked()) { mine.linked = before; saveLinked(); toast("Telefonul nu are loc pentru toate playlisturile."); return; }
-      got.forEach(learn); toast(`Am adus ${got.length === 1 ? "un playlist" : got.length + " playlisturi"} din contul tău, ${count - gone} piese.${gone ? ` ${gone} nu mai sunt pe YouTube.` : ""}${missed ? ` ${missed} nu s-au putut citi, apasă din nou.` : ""}`, 9000); go("Lists");
-    } catch (e) { toast(e.message === "403" ? "Contul nu are canal YouTube sau accesul nu e permis." : "Nu am ajuns la YouTube. Încearcă din nou."); }
+        const items = (await every("playlistItems", { part: "snippet", playlistId: l.id === LIKED ? "LL" : l.id }, 5000, n => { total += n; if (loud) toast(`Îți aduc playlisturile… ${total} piese`, 60000); })).map(x => x.snippet), good = items.filter(s => goodId(s?.resourceId?.videoId) && s.videoOwnerChannelTitle); gone += items.length - good.length;
+        got.set(l.id, { ...l, at: Date.now(), songs: slim(good.map(s => found(s.resourceId.videoId, { title: s.title, channelTitle: s.videoOwnerChannelTitle }))), account: true });
+      } catch (e) { missed++; if (/^40[13]$|gratuite/.test(e.message)) wait.length = 0; } };
+      await Promise.all([worker(), worker(), worker()]);
+      const kept = now.map(l => got.get(l.id) ?? had.get(l.id)).filter(Boolean).map(l => ({ ...l, name: now.find(x => x.id === l.id).name || l.name, account: true })), ids = new Set(now.map(l => l.id)), before = mine.linked;
+      const next = full ? [...kept, ...before.filter(l => !ids.has(l.id) && (!l.account || l.id === LIKED))] : before.map(l => kept.find(x => x.id === l.id) ?? l);
+      const changed = got.size > 0 || next.length !== before.length || next.some((l, i) => l.id !== before[i]?.id || l.name !== before[i].name);
+      if (changed) { mine.linked = next; if (!saveLinked()) { mine.linked = before; saveLinked(); toast("Telefonul nu are loc pentru toate playlisturile."); return; } got.forEach(learn); }
+      if (loud) { const n = [...got.values()].filter(l => l.songs.length).length; toast(n ? `Am adus ${n === 1 ? "un playlist" : n + " playlisturi"} din contul tău, ${total - gone} piese.${gone ? ` ${gone} nu mai sunt pe YouTube.` : ""}${missed ? ` ${missed} nu s-au putut citi, apasă din nou.` : ""}` : missed ? "YouTube nu mi-a dat playlisturile. Încearcă din nou." : "Contul acesta nu are playlisturi cu piese.", 9000); go("Lists"); }
+      else if (changed) { if (got.size) toast("Actualizat din YouTube: " + [...got.values()].map(l => l.name).slice(0, 3).join(", ")); if (view === "Lists" && !document.activeElement?.matches("input")) loadLists(); }
+    } catch (e) { if (!loud) rest = Date.now() + (/gratuite|^403$/.test(e.message) ? 3600000 : 120000); else toast(e.message === "403" ? "Contul nu are canal YouTube sau accesul nu e permis." : "Nu am ajuns la YouTube. Încearcă din nou."); }
+    finally { bringing = false; }
+  }
+  /** Cat timp site-ul e pe ecran, verifica o data pe minut. */
+  const EVERY = 60000, watch = () => { if (!document.hidden && navigator.onLine && Date.now() - checked > EVERY - 5000) bring(false); };
+  function account() {
+    if (!CLIENT) return []; const has = acc || mine.linked.some(l => l.account);
+    return [row(acc?.photo ? "cont" : "", acc?.name || (has ? "Contul tău YouTube" : "Conectează-te cu YouTube"), !has ? "Aduce playlisturile tale. Doar citire" : pass() ? "Se actualizează singur" : "Atinge pentru playlisturi noi și private", () => pass() ? bring(true) : signIn(), has ? [{ icon: MINUS, label: "Deconectează contul YouTube", run: signOut }] : [])];
+  }
+  // --- Pagina se innoieste singura: browserul o poate tine minte vreo 10 minute dupa o publicare ---
+  const MADE = "1798386368"; let looked = 0;
+  async function renew() {
+    if (Date.now() - looked < 300000 || want || location.hash) return; looked = Date.now();
+    try { const made = (await (await real(here(), { cache: "no-cache", signal: AbortSignal.timeout(15000) })).text()).match(/const MADE = "(\d+)"/)?.[1]; if (made && +made > +MADE && !want && !bringing && sessionStorage.getItem("innoit") !== made) { sessionStorage.setItem("innoit", made); location.reload(); } } catch { /* fara internet */ }
   }
   function askKey(q) {
     $("keysTitle").textContent = "Căutarea pe YouTube"; const input = make("input", { id: "ytKey", type: "password", placeholder: "Cheia YouTube", autocomplete: "off" }); input.setAttribute("aria-label", "Cheia YouTube");
@@ -937,7 +975,7 @@ const away = (() => {
   function begin() {
     document.body.classList.add("away"); document.body.classList.toggle("ios", apple); document.body.classList.toggle("speech", !!Speech);
     new MutationObserver(place).observe($("viewPlayer"), { attributes: true, attributeFilter: ["hidden"] }); const size = new ResizeObserver(place); for (const id of ["artBox", "mini"]) size.observe($(id)); $("musicPick").onchange = e => { const list = [...e.target.files]; e.target.value = ""; if (list.length) takeFiles(list); }; addEventListener("resize", place); setInterval(place, 500); place();
-    document.addEventListener("visibilitychange", () => { if (document.hidden) remember(); });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) remember(); else { renew(); watch(); } }); setInterval(watch, 5000); setTimeout(watch, 2500); renew();
     const said = sessionStorage.getItem("adus"); if (said) { sessionStorage.removeItem("adus"); toast(said); } receive(); signedIn();
   }
   // --- Ecran aprins in modul birou, si cautare cu vocea unde browserul o are ---
@@ -949,9 +987,9 @@ const away = (() => {
     hears.onresult = e => { $("query").value = e.results[0][0].transcript; toast("Am înțeles."); $("searchForm").requestSubmit(); }; hears.onerror = e => toast(e.error === "not-allowed" || e.error === "service-not-allowed" ? "Permite microfonul pentru site, din setările browserului." : "Nu am înțeles. Încearcă din nou."); hears.onend = () => { hears = null; $("mic").classList.remove("on"); };
     try { hears.start(); } catch { hears = null; $("mic").classList.remove("on"); }
   }
-  const thumb = id => files.has(id) ? files.get(id).cover : `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
+  const thumb = id => id === "cont" ? acc?.photo : files.has(id) ? files.get(id).cover : `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
   const section = rows => [make("h3", { textContent: "Fișierele mele" }), make("p", { className: "sync", textContent: "Piese pe care le ai în telefon. Cântă fără videoclip, fără reclame și fără internet." }), ...rows, make("div", { className: "actions" }, make("button", { textContent: "Adaugă piese din telefon", onclick: () => $("musicPick").click() }))];
-  return { account: () => CLIENT ? [row("", mine.linked.some(l => l.account) ? "Actualizează din contul YouTube" : "Conectează-te cu YouTube", "Aduce playlisturile tale. Doar citire, nu schimbă nimic în cont", signIn)] : [], wake, listen, thumb, section, look: { theme: "auto", ...read(LOOKS, {}) }, begin, pc, choose: s => { coming = songOf(s); }, home: () => data.home, at: () => data.at, art: hd => isFile() ? files.get(queue[at].id).cover || "icon.png" : queue[at] ? `https://i.ytimg.com/vi/${queue[at].id}/${hd ? "maxresdefault" : "mqdefault"}.jpg` : "" };
+  return { account, wake, listen, thumb, section, look: { theme: "auto", ...read(LOOKS, {}) }, begin, pc, choose: s => { coming = songOf(s); }, home: () => data.home, at: () => data.at, art: hd => isFile() ? files.get(queue[at].id).cover || "icon.png" : queue[at] ? `https://i.ytimg.com/vi/${queue[at].id}/${hd ? "maxresdefault" : "mqdefault"}.jpg` : "" };
 })();
 </script>
 <script>
