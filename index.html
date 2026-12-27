@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Velvet">
 <meta name="referrer" content="strict-origin-when-cross-origin"><meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' https://i.ytimg.com https://*.googleusercontent.com https://*.ggpht.com data: blob:; frame-src https://www.youtube.com; connect-src https:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' https://i.ytimg.com https://*.googleusercontent.com https://*.ggpht.com data: blob:; frame-src https://www.youtube.com; connect-src https:; media-src blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
@@ -396,7 +396,7 @@
 
   /* Velvet oriunde */
   #video { position:fixed; z-index:3; overflow:hidden; border-radius:16px; background:#000; box-shadow:0 0 0 2px #fff,0 10px 40px #0008; } #video iframe { display:block; width:100%; height:100%; border:0; }
-  #dock { flex:none; height:212px; } .away #art { width:min(100cqw,100cqh); height:min(100cqw,100cqh); max-height:none; aspect-ratio:auto; object-fit:cover; border:0; box-shadow:none; filter:blur(26px) saturate(1.3); opacity:.75; }
+  .docked .page { padding-bottom:216px; } .away:not(.file) #art { width:min(100cqw,100cqh); height:min(100cqw,100cqh); max-height:none; aspect-ratio:auto; object-fit:cover; border:0; box-shadow:none; filter:blur(26px) saturate(1.3); opacity:.75; }
   #deskOpen, #lock, #phone, #mic, .ios .vol { display:none !important; } #viewPc a.button { margin:4px 0 14px; }
 </style>
 </head>
@@ -479,14 +479,13 @@
 <section id="viewLists" class="page" hidden></section>
 <section id="viewPc" class="page" hidden></section>
 <button id="resume" hidden><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><div class="text"><b>Continuă de unde ai rămas</b><span id="resumeText"></span></div></button>
-<div id="dock" hidden></div>
 <div id="mini" hidden>
   <button id="miniOpen" aria-label="Deschide playerul"><img id="miniArt" class="thumb" alt=""><div class="text"><b id="miniTitle"></b><span id="miniArtist"></span></div><div class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i></div></button>
   <button id="miniToggle"><svg viewBox="0 0 24 24"><path id="miniIcon"/></svg></button>
   <button id="miniNext" aria-label="Următor"><svg viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM6 6v12l8.500-6z"/></svg></button>
   <i id="miniLine" aria-hidden="true"></i>
 </div>
-<div id="video" hidden></div>
+<div id="video" hidden></div><input id="musicPick" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.wav,.flac" hidden>
 <nav>
   <button data-view="Home"><svg viewBox="0 0 24 24"><path d="M12 3 3 10.500V21h6.500v-6h5v6H21V10.500z"/></svg>Acasă</button>
   <button data-view="Player"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm-2 5 6 4-6 4z" fill-rule="evenodd"/></svg>Acum</button>
@@ -589,10 +588,79 @@ const away = (() => {
   const mine = { lists: [], likes: {}, log: [], searches: [], session: null, volume: 100, ...read(MINE, {}) }, save = () => keep(MINE, mine);
   const liked = id => mine.likes[id] ? mine.likes[id].on : !!lists.find(l => l.id === "LM")?.songs.some(s => s.id === id);
 
+  // --- Fisierele mele: piese alese din telefon, tinute in browser; canta fara YouTube, fara videoclip si cu ecranul blocat ---
+  const files = new Map(), sound = new Audio(), links = new Map(); sound.preload = "auto"; let db = null, unlocked = false;
+  const isFile = () => files.has(queue[at]?.id), wait = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const ended = t => new Promise((ok, no) => { t.oncomplete = ok; t.onerror = t.onabort = () => no(t.error); });
+  function addFile(info) { const s = { id: info.id, title: info.title, artist: info.artist, length: info.length ?? "", valid: true }; files.set(info.id, { song: s, cover: info.cover ? URL.createObjectURL(info.cover) : "" }); library.set(info.id, s); }
+  const filesReady = (async () => {
+    try {
+      const open = indexedDB.open("velvet-fisiere", 1); open.onupgradeneeded = () => { open.result.createObjectStore("info", { keyPath: "id" }); open.result.createObjectStore("sunet"); };
+      db = await wait(open); for (const info of (await wait(db.transaction("info").objectStore("info").getAll())).sort((a, b) => a.at - b.at)) addFile(info);
+    } catch { /* fereastra privata: restul site-ului merge */ }
+  })();
+  /** Titlul, artistul si coperta scrise in MP3 (ID3v2); altfel, numele fisierului. */
+  async function tags(file) {
+    const name = file.name.replace(/\.[^.]+$/, "").replace(/_/g, " ").trim(), cut = name.indexOf(" - "), out = { title: cut > 0 ? name.slice(cut + 3) : name, artist: cut > 0 ? name.slice(0, cut) : "", cover: null };
+    try {
+      const head = new Uint8Array(await file.slice(0, 10).arrayBuffer()), safe = (b, i) => b[i] << 21 | b[i + 1] << 14 | b[i + 2] << 7 | b[i + 3], big = (b, i) => b[i] * 16777216 + (b[i + 1] << 16 | b[i + 2] << 8 | b[i + 3]);
+      if (String.fromCharCode(...head.slice(0, 3)) !== "ID3") return out;
+      const v = head[3], b = new Uint8Array(await file.slice(10, 10 + Math.min(safe(head, 6), 12e6)).arrayBuffer()), h = v === 2 ? 6 : 10, words = d => new TextDecoder(["windows-1252", "utf-16", "utf-16be", "utf-8"][d[0]] ?? "utf-8").decode(d.slice(1)).split("\0")[0].trim();
+      let i = head[5] & 64 ? v === 4 ? safe(b, 0) : big(b, 0) + 4 : 0;
+      while (i + h < b.length && b[i]) {
+        const id = String.fromCharCode(...b.slice(i, i + (v === 2 ? 3 : 4))), size = v === 2 ? b[i + 3] << 16 | b[i + 4] << 8 | b[i + 5] : v === 4 ? safe(b, i + 4) : big(b, i + 4), d = b.slice(i + h, i + h + size); i += h + size; if (!size) continue;
+        if (id === "TIT2" || id === "TT2") out.title = words(d) || out.title; if (id === "TPE1" || id === "TP1") out.artist = words(d) || out.artist;
+        if ((id === "APIC" || id === "PIC") && !out.cover && !(head[5] & 128)) { let k = id === "PIC" ? 4 : d.indexOf(0, 1) + 1; k++; if (d[0] === 1 || d[0] === 2) { while (k + 1 < d.length && (d[k] || d[k + 1])) k += 2; k += 2; } else k = d.indexOf(0, k) + 1; out.cover = new Blob([d.slice(k)], { type: d[k] === 0x89 ? "image/png" : "image/jpeg" }); }
+      }
+    } catch { /* ramane numele fisierului */ }
+    return out;
+  }
+  async function takeFiles(list) {
+    if (!db) { toast("Browserul nu lasă site-ul să țină fișiere aici. Ieși din modul privat."); return; }
+    navigator.storage?.persist?.(); let n = 0, bad = 0;
+    for (const file of list) {
+      toast(`Adaug ${n + bad + 1} din ${list.length}…`, 60000);
+      if (!/^audio\//.test(file.type) && !/\.(mp3|m4a|aac|wav|flac|ogg|opus)$/i.test(file.name)) { bad++; continue; }
+      const info = { id: "mp3-" + Math.random().toString(36).slice(2, 9).padEnd(7, "0"), at: Date.now() + n, ...await tags(file) };
+      try { const sunet = await file.arrayBuffer(), t = db.transaction(["info", "sunet"], "readwrite"); t.objectStore("info").put(info); t.objectStore("sunet").put(new Blob([sunet], { type: file.type || "audio/mpeg" }), info.id); await ended(t); addFile(info); n++; }
+      catch (e) { bad++; if (e?.name === "QuotaExceededError") { toast(`Telefonul nu mai are loc. Am adăugat ${n}.`, 6000); loadLists(); return; } }
+    }
+    toast(bad ? `Am adăugat ${n}. ${bad} nu s-au putut citi.` : `Gata, ${count(n)} în telefon.`, 5000); loadLists();
+  }
+  async function dropFile(id) {
+    if (queue[at]?.id === id) { sound.pause(); next(false); } const t = db.transaction(["info", "sunet"], "readwrite"); t.objectStore("info").delete(id); t.objectStore("sunet").delete(id); await ended(t);
+    files.delete(id); library.delete(id); queue = queue.filter((s, i) => i === at || s.id !== id); for (const l of mine.lists) l.songs = l.songs.filter(s => s.id !== id); delete mine.likes[id]; save();
+  }
+  /** Piesa urmatoare e pregatita din timp: cu ecranul blocat nu mai avem voie sa asteptam. */
+  async function link(id) {
+    if (links.has(id)) return links.get(id); const blob = await wait(db.transaction("sunet").objectStore("sunet").get(id)); if (!blob) throw new Error("lipsa");
+    for (const [old, u] of links) if (old !== queue[at]?.id && old !== queue[at + 1]?.id) { URL.revokeObjectURL(u); links.delete(old); }
+    links.set(id, URL.createObjectURL(blob)); return links.get(id);
+  }
+  function playFile(id, from) {
+    const go = u => { if (queue[at]?.id !== id) return; sound.src = u; sound.volume = mine.volume / 100; sound.muted = muted; if (from) sound.onloadedmetadata = () => { sound.currentTime = from; sound.onloadedmetadata = null; }; sound.play().catch(e => { if (e.name === "NotAllowedError") { want = false; toast("Atinge ▶ ca să pornească."); refresh(); } }); screen();
+      const after = queue[at + 1]?.id; if (files.has(after)) link(after).catch(() => {}); };
+    if (links.has(id)) go(links.get(id)); else link(id).then(go, () => { toast("Fișierul nu mai e în telefon. Trec mai departe."); if (++failed < 5) next(false); });
+  }
+  sound.onplaying = () => { if (isFile()) changed(1); }; sound.onpause = () => { if (isFile() && !sound.ended) changed(2); }; sound.onended = () => { if (isFile()) changed(0); };
+  sound.onerror = () => { if (isFile() && sound.error) { toast("Telefonul nu poate reda fișierul ăsta."); if (++failed < 5) next(false); } };
+  // iPhone-ul da voie la sunet dupa o atingere; o folosim pe prima, ca piesele sa porneasca apoi si singure.
+  document.addEventListener("click", () => {
+    if (unlocked || !files.size || queue[at]) return; unlocked = true; const wav = new Uint8Array(844); wav.fill(128, 44); const d = new DataView(wav.buffer), put = (at, s) => [...s].forEach((c, i) => wav[at + i] = c.charCodeAt(0));
+    put(0, "RIFF"); d.setUint32(4, 836, true); put(8, "WAVEfmt "); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, 8000, true); d.setUint32(28, 8000, true); d.setUint16(32, 1, true); d.setUint16(34, 8, true); put(36, "data"); d.setUint32(40, 800, true);
+    sound.src = URL.createObjectURL(new Blob([wav], { type: "audio/wav" })); sound.play().catch(() => { unlocked = false; });
+  }, true);
+  /** Titlul, coperta si butoanele de pe ecranul blocat. La YouTube le pune playerul lui. */
+  function screen() {
+    const m = navigator.mediaSession; if (!m) return; const on = isFile(), s = queue[at], cover = files.get(s?.id)?.cover;
+    m.metadata = on ? new MediaMetadata({ title: s.title, artist: s.artist, artwork: [{ src: cover || new URL("icon.png", location.href).href, sizes: "512x512" }] }) : null;
+    for (const [name, run] of Object.entries({ play: () => command("play"), pause: () => command("pause"), nexttrack: () => command("next"), previoustrack: () => command("prev"), seekto: e => command("seek", e.seekTime) })) try { m.setActionHandler(name, on ? run : null); } catch { /* browser mai vechi */ }
+  }
+
   // --- Playerul YouTube, prin mesajele lui oficiale ---
   let queue = [], at = -1, state = -1, frame = null, ready = false, want = false, seen = { time: 0, at: 0, duration: 0 }, mixed = false, repeat = "none", failed = 0, muted = false, ping = 0, startAt = 0, startedAt = 0, entry = null, heard = 0;
   const tell = m => frame?.contentWindow?.postMessage(JSON.stringify({ ...m, id: "velvet", channel: "widget" }), YT), ask = (func, ...args) => tell({ event: "command", func, args });
-  const timeNow = () => Math.max(0, seen.time + (state === 1 ? (Date.now() - seen.at) / 1000 : 0));
+  const timeNow = () => isFile() ? sound.currentTime || 0 : Math.max(0, seen.time + (state === 1 ? (Date.now() - seen.at) / 1000 : 0));
   function start(list, index = 0, mix = false) {
     list = list.filter(s => goodId(s.id)); if (!list.length) return false;
     queue = list.slice(); if (mix) { shuffle(queue); index = 0; } else if (mixed) { const [first] = queue.splice(index, 1); shuffle(queue); queue.unshift(first); index = 0; }
@@ -601,11 +669,13 @@ const away = (() => {
   /** O piesa singura continua cu altele din muzica ta: intai de acelasi artist. */
   function startOne(song) {
     const s = songOf(song); if (!goodId(s.id)) return false;
-    const name = plain(s.artist).split(/ și | si |,|&/)[0].trim(), others = shuffle([...library.values()].filter(x => x.id !== s.id)), same = name ? others.filter(x => plain(x.artist).includes(name)) : [];
+    const name = plain(s.artist).split(/ și | si |,|&/)[0].trim(), others = shuffle([...library.values()].filter(x => x.id !== s.id && files.has(x.id) === files.has(s.id))), same = name ? others.filter(x => plain(x.artist).includes(name)) : [];
     queue = [s, ...new Set([...same.slice(0, 15), ...others.slice(0, 40)])].slice(0, 41); failed = 0; load(0); return true;
   }
   function load(index, from = 0) {
-    at = index; state = -1; want = true; startAt = from; startedAt = Date.now(); seen = { time: from, at: Date.now(), duration: 0 }; entry = null; heard = 0; const { id } = queue[at];
+    at = index; state = -1; want = true; startAt = from; startedAt = Date.now(); seen = { time: from, at: Date.now(), duration: 0 }; entry = null; heard = 0; const { id } = queue[at]; document.body.classList.toggle("file", isFile());
+    if (isFile()) { if (frame) ask("pauseVideo"); playFile(id, from); remember(); setTimeout(refresh, 0); place(); return; }
+    sound.pause(); screen();
     if (!frame) {
       frame = document.createElement("iframe"); Object.assign(frame, { allow: "autoplay; encrypted-media; picture-in-picture; fullscreen", title: "Player YouTube", referrerPolicy: "strict-origin-when-cross-origin" });
       frame.src = `${YT}/embed/${id}?enablejsapi=1&playsinline=1&rel=0&autoplay=1&start=${Math.floor(from)}&origin=${encodeURIComponent(location.origin)}`;
@@ -622,7 +692,8 @@ const away = (() => {
   addEventListener("message", e => {
     if (e.origin !== YT || !frame || e.source !== frame.contentWindow) return;
     let m; try { m = JSON.parse(e.data); } catch { return; }
-    if (!ready) { ready = true; for (const name of ["onStateChange", "onError"]) ask("addEventListener", name); volume(); if (queue[at] && !frame.src.includes(queue[at].id)) ask("loadVideoById", queue[at].id, startAt); }
+    if (!ready) { ready = true; for (const name of ["onStateChange", "onError"]) ask("addEventListener", name); volume(); if (queue[at] && !isFile() && !frame.src.includes(queue[at].id)) ask("loadVideoById", queue[at].id, startAt); }
+    if (isFile()) { if (m.event === "onStateChange" && m.info === 1) ask("pauseVideo"); return; }
     if (m.event === "onStateChange") changed(m.info);
     if (m.event === "infoDelivery" && m.info) {
       if (typeof m.info.currentTime === "number") seen = { ...seen, time: m.info.currentTime, at: Date.now() };
@@ -638,7 +709,7 @@ const away = (() => {
     if (now === state) return; if (now === 1) { failed = 0; want = true; } if (now === 2) want = false; state = now; seen.at = Date.now();
     if (now === 0) { if (Date.now() - startedAt > 1500) next(true); } else setTimeout(refresh, 0);
   }
-  const volume = () => { ask("setVolume", mine.volume); ask(muted ? "mute" : "unMute"); };
+  const volume = () => { sound.volume = mine.volume / 100; sound.muted = muted; ask("setVolume", mine.volume); ask(muted ? "mute" : "unMute"); };
   const remember = () => { if (queue[at]) { mine.session = { queue: queue.slice(Math.max(0, at - 5), at + 60), at: Math.min(5, at), time: Math.floor(timeNow()) }; save(); } };
   // O piesa se numara dupa 30 de secunde, ca pe PC.
   setInterval(() => {
@@ -652,16 +723,16 @@ const away = (() => {
     if (c === "mute") { muted = !muted; volume(); return; }
     if (!queue[at]) return;
     if (c === "toggle") c = state === 1 || state === 3 || state === -1 && want ? "pause" : "play";
-    if (c === "play") { want = true; if (state === 0) load(at); else ask("playVideo"); }
-    if (c === "pause") { want = false; ask("pauseVideo"); remember(); }
+    if (c === "play") { want = true; if (state === 0) load(at); else if (isFile()) sound.play().catch(() => {}); else ask("playVideo"); }
+    if (c === "pause") { want = false; if (isFile()) sound.pause(); else ask("pauseVideo"); remember(); }
     if (c === "next") next(false);
-    if (c === "prev") { if (timeNow() > 5 || at < 1) { ask("seekTo", 0, true); seen = { ...seen, time: 0, at: Date.now() }; } else load(at - 1); }
-    if (c === "seek" && Number.isFinite(v)) { ask("seekTo", v, true); seen = { ...seen, time: v, at: Date.now() }; }
+    if (c === "prev") { if (timeNow() > 5 || at < 1) { if (isFile()) sound.currentTime = 0; else ask("seekTo", 0, true); seen = { ...seen, time: 0, at: Date.now() }; } else load(at - 1); }
+    if (c === "seek" && Number.isFinite(v)) { if (isFile()) sound.currentTime = v; else ask("seekTo", v, true); seen = { ...seen, time: v, at: Date.now() }; }
     if (c === "shuffle") { mixed = !mixed; if (mixed) queue = [...queue.slice(0, at + 1), ...shuffle(queue.slice(at + 1))]; }
     if (c === "repeat") repeat = { none: "list", list: "track", track: "none" }[repeat];
   }
   function now() {
-    const s = queue[at];
+    const s = queue[at]; if (isFile() && sound.duration > 0 && Number.isFinite(sound.duration)) seen.duration = sound.duration;
     return { apps: [], volume: apple ? null : { level: mine.volume, muted }, track: s ? { app: "chrome", title: s.title, artist: s.artist, album: "", playing: state === 1 || state === 3 || state === -1 && want, position: timeNow(), duration: seen.duration, canSeek: seen.duration > 0, canNext: at + 1 < queue.length || repeat === "list", canPrev: true, canShuffle: true, canRepeat: true, shuffle: mixed, repeat } : null };
   }
 
@@ -671,7 +742,7 @@ const away = (() => {
   async function google(path, query) {
     const r = await real("https://www.googleapis.com/youtube/v3/" + path + "?" + new URLSearchParams({ ...query, key: ytKey() }), { referrerPolicy: "no-referrer-when-downgrade", signal: AbortSignal.timeout(12000) }), d = await r.json(); if (r.ok) return d;
     const why = JSON.stringify(d.error ?? "");
-    throw new Error(/quota|rateLimit/i.test(why) ? "Ai terminat căutările gratuite pe azi. Playlisturile merg în continuare." : /SERVICE_DISABLED|accessNotConfigured/.test(why) ? "„YouTube Data API v3” nu e pornit în contul Google." : /REFERRER/i.test(why) ? "Cheia YouTube nu are voie de pe acest site." : /API_KEY|keyInvalid|API key/i.test(why) ? "Cheia YouTube nu e bună." : "YouTube nu a răspuns cum trebuie.");
+    throw new Error(/quota|rateLimit/i.test(why) ? "Ai terminat căutările gratuite pe azi. Playlisturile merg în continuare." : /SERVICE_DISABLED|accessNotConfigured/.test(why) ? "„YouTube Data API v3” nu e pornit în contul Google." : /REFERRER|ACCESS_DENIED/i.test(why) ? "Cheia YouTube nu are voie de pe acest site." : /API_KEY|keyInvalid|API key/i.test(why) ? "Cheia YouTube nu e bună." : "YouTube nu a răspuns cum trebuie.");
   }
   const found = (id, x) => ({ id, title: decode(x?.title), artist: decode(x?.channelTitle).replace(/ - Topic$/, ""), length: "", valid: true });
   async function search(q) {
@@ -727,7 +798,9 @@ const away = (() => {
   // --- Raspunsurile, in forma in care le da PC-ul ---
   const real = window.fetch.bind(window), json = (value, headers) => value === null ? new Response(null, { status: 503 }) : new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json", ...headers } }), done = ok => new Response(null, { status: ok === false ? 404 : 204 });
   const likesList = () => ({ id: "apreciate", name: "Apreciate pe telefon", songs: Object.values(mine.likes).filter(x => x.on).map(x => x.song).reverse() });
+  const filesList = () => ({ id: "fisiere", name: "Fișierele mele", songs: [...files.values()].map(f => f.song) });
   async function answer(method, path, q, body) {
+    await filesReady;
     const get = method === "GET", num = name => q.has(name) ? Number(q.get(name)) : NaN, mix = q.get("shuffle") === "true", [, a, b, c, d] = path.split("/").slice(1);
     if (path === "/api/state") return json(now());
     if (path === "/api/cmd") { command(q.get("c"), num("v")); return json({ ok: true }); }
@@ -748,14 +821,15 @@ const away = (() => {
     if (path === "/api/stats") return json(stats(num("days") || 0));
     if (path === "/api/resume" && get) return json(last());
     if (path === "/api/resume") { const s = mine.session; if (!last()) return done(false); queue = songsOf(s.queue); load(Math.min(s.at, queue.length - 1), s.time); return done(); }
-    if (path === "/api/share") return queue[at] ? json(queue[at]) : done(false);
+    if (path === "/api/share") return queue[at] && !isFile() ? json(queue[at]) : done(false);
     if (path === "/api/like") { const s = queue[at]; if (!s) return json({ status: "none" }); if (!get && q.get("song") === s.id) { mine.likes[s.id] = { on: q.get("on") === "true", song: s }; save(); } return json({ status: "ok", id: s.id, title: s.title, liked: liked(s.id) }); }
     if (path === "/api/queue") { if (!get) change(q.get("do"), q.get("song"), num("index")); return json(queueNow()); }
-    if (path === "/api/auto") { const own = likesList(); return json([...(own.songs.length ? [own] : []), ...lists.filter(l => l.auto)]); }
+    if (path === "/api/auto") { const own = likesList(); return json([...(files.size ? [filesList()] : []), ...(own.songs.length ? [own] : []), ...lists.filter(l => l.auto)]); }
+    if (a === "files" && method === "DELETE") { await dropFile(b); return done(); }
     if (path === "/api/synced") return q.has("have") ? done() : json({ at: data.at || null, error: null, playlists: lists.filter(l => !l.auto) }, { "X-Version": "1" });
     if (path === "/api/playlists" && get) return json(mine.lists);
     if (path === "/api/playlists") { const id = "tel" + Date.now(); mine.lists.push({ id, name: text(q.get("name"), 60), songs: [] }); return save() ? json({ id }) : done(false); }
-    if (c === "play" && ["synced", "auto", "playlists"].includes(a)) { const l = [...mine.lists, ...lists, likesList()].find(x => x.id === b); return done(!!l && start(l.songs, Math.max(0, q.has("song") ? l.songs.findIndex(s => s.id === q.get("song")) : num("from") || 0), mix)); }
+    if (c === "play" && ["synced", "auto", "playlists"].includes(a)) { const l = [...mine.lists, ...lists, likesList(), filesList()].find(x => x.id === b); return done(!!l && start(l.songs, Math.max(0, q.has("song") ? l.songs.findIndex(s => s.id === q.get("song")) : num("from") || 0), mix)); }
     if (a === "playlists") {
       const l = mine.lists.find(x => x.id === b); if (!l) return done(false);
       if (!c) mine.lists = mine.lists.filter(x => x !== l); else if (d) l.songs = l.songs.filter(s => s.id !== d); else if (!l.songs.some(s => s.id === body.id)) l.songs.push(songOf(body));
@@ -770,8 +844,10 @@ const away = (() => {
 
   // --- Locul videoclipului: in player, sau deasupra miniplayerului pe celelalte pagini. Nu il mutam in pagina, fiindca s-ar reincarca. ---
   function place() {
-    const video = $("video"), inPlayer = !$("viewPlayer").hidden, box = inPlayer ? $("artBox") : $("dock"); $("dock").hidden = inPlayer || !queue[at]; video.hidden = !queue[at]; if (video.hidden) return;
-    const r = box.getBoundingClientRect(), wide = box.offsetWidth, high = box.offsetHeight, w = Math.min(wide - (inPlayer ? 8 : 16), 960, Math.max(200, high) * 16 / 9), h = Math.max(200, w * 9 / 16);
+    const video = $("video"), inPlayer = !$("viewPlayer").hidden, box = $("artBox"), on = !!queue[at] && !isFile(); document.body.classList.toggle("docked", on && !inPlayer); video.hidden = !on; if (!on) return;
+    // In afara playerului: patratul cel mai mic permis de YouTube, in colt, deasupra miniplayerului.
+    if (!inPlayer) { const m = $("mini").getBoundingClientRect(); Object.assign(video.style, { width: "200px", height: "200px", left: Math.max(8, m.right - 200) + "px", top: m.top - 208 + "px" }); return; }
+    const r = box.getBoundingClientRect(), wide = box.offsetWidth, high = box.offsetHeight, w = Math.min(wide - 8, 960, Math.max(200, high) * 16 / 9), h = Math.max(200, w * 9 / 16);
     Object.assign(video.style, { width: w + "px", height: h + "px", left: r.left + r.width / 2 - w / 2 + "px", top: r.top + r.height / 2 - h / 2 + "px" });
   }
 
@@ -792,11 +868,13 @@ const away = (() => {
   /** Dupa ce pagina e gata. */
   function begin() {
     document.body.classList.add("away"); document.body.classList.toggle("ios", apple);
-    new MutationObserver(place).observe($("viewPlayer"), { attributes: true, attributeFilter: ["hidden"] }); const size = new ResizeObserver(place); for (const id of ["artBox", "dock"]) size.observe($(id)); addEventListener("resize", place); setInterval(place, 500); place();
+    new MutationObserver(place).observe($("viewPlayer"), { attributes: true, attributeFilter: ["hidden"] }); const size = new ResizeObserver(place); for (const id of ["artBox", "mini"]) size.observe($(id)); $("musicPick").onchange = e => { const list = [...e.target.files]; e.target.value = ""; if (list.length) takeFiles(list); }; addEventListener("resize", place); setInterval(place, 500); place();
     document.addEventListener("visibilitychange", () => { if (document.hidden) remember(); });
     const said = sessionStorage.getItem("adus"); if (said) { sessionStorage.removeItem("adus"); toast(said); } receive();
   }
-  return { look: { theme: "auto", ...read(LOOKS, {}) }, begin, pc, choose: s => { coming = songOf(s); }, home: () => data.home, at: () => data.at, art: hd => queue[at] ? `https://i.ytimg.com/vi/${queue[at].id}/${hd ? "maxresdefault" : "mqdefault"}.jpg` : "" };
+  const thumb = id => files.has(id) ? files.get(id).cover : `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
+  const section = rows => [make("h3", { textContent: "Fișierele mele" }), make("p", { className: "sync", textContent: "Piese pe care le ai în telefon. Cântă fără videoclip, fără reclame și fără internet." }), ...rows, make("div", { className: "actions" }, make("button", { textContent: "Adaugă piese din telefon", onclick: () => $("musicPick").click() }))];
+  return { thumb, section, look: { theme: "auto", ...read(LOOKS, {}) }, begin, pc, choose: s => { coming = songOf(s); }, home: () => data.home, at: () => data.at, art: hd => isFile() ? files.get(queue[at].id).cover || "icon.png" : queue[at] ? `https://i.ytimg.com/vi/${queue[at].id}/${hd ? "maxresdefault" : "mqdefault"}.jpg` : "" };
 })();
 </script>
 <script>
@@ -1479,7 +1557,7 @@ function icon(path) {
 const PLUS = "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z", MINUS = "M6.400 5 12 10.600 17.600 5 19 6.400 13.400 12l5.600 5.600-1.400 1.400-5.600-5.600L6.400 19 5 17.600 10.600 12 5 6.400z";
 const NOTE = "M12 3v10.550A4 4 0 1 0 14 17V7h4V3z", BACKARROW = "M20 11H7.800l5.600-5.600L12 4l-8 8 8 8 1.400-1.400L7.800 13H20z";
 const noThumb = () => make("div", { className: "thumb" }, icon(NOTE));
-const thumb = id => id ? make("img", { className: "thumb", alt: "", loading: "lazy", src: `https://i.ytimg.com/vi/${id}/mqdefault.jpg`, onerror: e => e.target.replaceWith(noThumb()) })
+const thumb = id => id && away.thumb(id) ? make("img", { className: "thumb", alt: "", loading: "lazy", src: away.thumb(id), onerror: e => e.target.replaceWith(noThumb()) })
                        : noThumb();
 
 function row(id, title, subtitle, onclick, extra) {
@@ -2675,7 +2753,7 @@ function showLists() {
     page.replaceChildren(make("h2", { textContent: "Playlist-uri" }),
       ...(away.home() ? [row("", "Actualizează muzica", "Merge acasă: deschide Velvet și atinge „Ia muzica cu tine”", () => { location.href = away.home(); })] : []),
       row("", "Statisticile tale", "Topul tău pe săptămână și pe lună", () => { openList = "stats"; enter(page); showStats(); page.scrollTop = 0; }),
-      ...(auto.length ? [make("h3", { textContent: "Făcute automat" }), ...auto.map(p => p.songs.length ? open(p)
+      ...away.section(auto.filter(p => p.id === "fisiere").map(open)), ...(auto.some(p => p.id !== "fisiere") ? [make("h3", { textContent: "Făcute automat" }), ...auto.filter(p => p.id !== "fisiere").map(p => p.songs.length ? open(p)
         : row("", p.name, p.id === "auto-top" ? "Apare după ce asculți o piesă de două ori" : "Apare la două săptămâni după ce ai ascultat ceva", () => toast("Încă nu are melodii.")))] : []),
       make("h3", { textContent: "De pe PC-ul tău" }),
       make("p", { className: "sync", id: "syncText", textContent: syncText() }),
@@ -2692,7 +2770,7 @@ function showLists() {
       make("button", { className: "main", textContent: "Redă", onclick: () => play(own ? { from: 0 } : {}) }),
       make("button", { textContent: "Amestecă", onclick: () => play({ shuffle: true }) }))]
       : [make("p", { className: "hint", textContent: "Playlist gol. Caută o melodie și apasă + ca s-o adaugi." })]),
-    ...songs.map((s, i) => row(s.id, s.title, details(s), () => play(own ? { from: i } : { song: s.id }), account || made
+    ...songs.map((s, i) => row(s.id, s.title, details(s), () => play(own ? { from: i } : { song: s.id }), made?.id === "fisiere" ? [{ icon: PLUS, label: "Adaugă în coadă sau în playlist", run: () => openSheet(s) }, { icon: MINUS, label: "Șterge din site", run: async () => { if (confirm(`Scoți „${s.title}” din site? Fișierul original rămâne unde era.`) && await api("DELETE", `/api/files/${s.id}`)) loadLists(); } }] : account || made
       ? { icon: PLUS, label: "Adaugă în playlist", run: () => openSheet(s) } : [{ icon: PLUS, label: "Adaugă în coadă sau în playlist", run: () => openSheet(s) }, { icon: MINUS, label: "Scoate din playlist", run: async () => {
         if (await api("DELETE", `/api/playlists/${list.id}/songs/${s.id}`)) loadLists(); } }])),
     ...(account?.linked ? [make("button", { className: "danger", textContent: "Scoate din Velvet", onclick: async () => {
