@@ -73,7 +73,8 @@ async function receive() {
   if (!location.hash.startsWith("#v=")) return;
   const text = location.hash.slice(3); history.replaceState(null, "", location.pathname); // cheia Velvet nu ramane in istoric
   try {
-    const fresh = clean(await unpack(text)); if (!fresh.lists.length) throw 0;
+    const got = await unpack(text), fresh = clean(got), key = typeof got.yt === "string" && /^[\w-]{30,60}$/.test(got.yt); if (key) { ytKey = got.yt; keep(KEY, ytKey); }
+    if (!fresh.lists.length) { if (key) { toast("Căutarea pe YouTube e pornită."); return; } throw 0; }
     data = fresh; try { localStorage.setItem(STORE, JSON.stringify(data)); navigator.storage?.persist?.(); toast("Muzica ta e în telefon."); } catch { toast("Telefonul nu are loc să țină lista. Merge doar până închizi pagina."); }
     open = -1; showLists(); showPc();
   } catch { toast("Lista nu a ajuns întreagă. Încearcă din nou din Velvet."); }
