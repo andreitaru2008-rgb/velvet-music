@@ -548,6 +548,8 @@ const away = (() => {
   const YT = "https://www.youtube.com", STORE = "velvet-muzica", KEYNAME = "velvet-cheie", FOUND = "velvet-cautari", TOPS = "velvet-topuri", MINE = "velvet-telefon", LOOKS = "velvet-aspect", DAY = 864e5;
   const read = (name, none) => { try { return JSON.parse(localStorage.getItem(name)) ?? none; } catch { return none; } };
   const keep = (name, value) => { try { localStorage.setItem(name, JSON.stringify(value)); return true; } catch { return false; } };
+  // Cheia site-ului e publica prin alegere si trebuie limitata din contul Google la adresa lui; cheia proprie a cuiva are intaietate.
+  const SITEKEY = "AIzaSyDgHyb-f01xR08jGSi6QI5vjK1Gw-qQzTE", ytKey = () => read(KEYNAME, "") || SITEKEY;
   const plain = t => String(t).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const shuffle = list => { for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; } return list; };
   const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
@@ -667,14 +669,14 @@ const away = (() => {
   const decode = t => new DOMParser().parseFromString(String(t ?? ""), "text/html").documentElement.textContent;
   const local = (q, max) => { const parts = plain(q).split(/\s+/).filter(Boolean), out = []; if (parts.length) for (const s of library.values()) if (parts.every(p => wordsOf(s).includes(p)) && out.push(s) >= max) break; return out; };
   async function google(path, query) {
-    const r = await real("https://www.googleapis.com/youtube/v3/" + path + "?" + new URLSearchParams({ ...query, key: read(KEYNAME, "") }), { signal: AbortSignal.timeout(12000) }), d = await r.json(); if (r.ok) return d;
+    const r = await real("https://www.googleapis.com/youtube/v3/" + path + "?" + new URLSearchParams({ ...query, key: ytKey() }), { referrerPolicy: "no-referrer-when-downgrade", signal: AbortSignal.timeout(12000) }), d = await r.json(); if (r.ok) return d;
     const why = JSON.stringify(d.error ?? "");
     throw new Error(/quota|rateLimit/i.test(why) ? "Ai terminat căutările gratuite pe azi. Playlisturile merg în continuare." : /SERVICE_DISABLED|accessNotConfigured/.test(why) ? "„YouTube Data API v3” nu e pornit în contul Google." : /REFERRER/i.test(why) ? "Cheia YouTube nu are voie de pe acest site." : /API_KEY|keyInvalid|API key/i.test(why) ? "Cheia YouTube nu e bună." : "YouTube nu a răspuns cum trebuie.");
   }
   const found = (id, x) => ({ id, title: decode(x?.title), artist: decode(x?.channelTitle).replace(/ - Topic$/, ""), length: "", valid: true });
   async function search(q) {
     const songs = local(q, 12), id = plain(q), old = read(FOUND, []).filter(x => Date.now() - x.at < DAY && Array.isArray(x.songs)); let videos = old.find(x => x.q === id)?.songs.map(songOf);
-    if (!videos && !read(KEYNAME, "")) { videos = []; askKey(q); }
+    if (!videos && !ytKey()) { videos = []; askKey(q); }
     if (!videos) try {
       const d = await google("search", { part: "snippet", type: "video", videoCategoryId: "10", videoEmbeddable: "true", maxResults: "25", q });
       videos = (d.items ?? []).filter(x => goodId(x.id?.videoId)).map(x => found(x.id.videoId, x.snippet)); keep(FOUND, [{ q: id, at: Date.now(), songs: videos }, ...old].slice(0, 40));
@@ -691,7 +693,7 @@ const away = (() => {
   }
   async function tops() {
     let top = read(TOPS, null); top = top && Date.now() - top.at < DAY / 4 ? songsOf(top.songs) : null;
-    if (!top && read(KEYNAME, "")) try {
+    if (!top && ytKey()) try {
       const d = await google("videos", { part: "snippet", chart: "mostPopular", regionCode: "RO", videoCategoryId: "10", maxResults: "30" }); top = (d.items ?? []).filter(x => goodId(x.id)).map(x => found(x.id, x.snippet)); keep(TOPS, { at: Date.now(), songs: top });
     } catch { /* raman topurile aduse din Velvet */ }
     return top?.length ? top : trending;
