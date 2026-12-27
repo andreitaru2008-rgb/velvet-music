@@ -396,7 +396,7 @@
 
   /* Velvet oriunde */
   #video { position:fixed; z-index:3; overflow:hidden; border-radius:16px; background:#000; box-shadow:0 0 0 2px #fff,0 10px 40px #0008; } #video iframe { display:block; width:100%; height:100%; border:0; }
-  .docked .page { padding-bottom:216px; } .away:not(.file) #art { width:min(100cqw,100cqh); height:min(100cqw,100cqh); max-height:none; aspect-ratio:auto; object-fit:cover; border:0; box-shadow:none; filter:blur(26px) saturate(1.3); opacity:.75; }
+  #video.away { opacity:0; pointer-events:none; z-index:-1; } .docked .page { padding-bottom:216px; } .away:not(.file) #art { width:min(100cqw,100cqh); height:min(100cqw,100cqh); max-height:none; aspect-ratio:auto; object-fit:cover; border:0; box-shadow:none; filter:blur(26px) saturate(1.3); opacity:.75; }
   #deskOpen, #lock, #phone, #mic, .ios .vol { display:none !important; } #viewPc a.button { margin:4px 0 14px; }
 </style>
 </head>
@@ -844,7 +844,8 @@ const away = (() => {
 
   // --- Locul videoclipului: in player, sau deasupra miniplayerului pe celelalte pagini. Nu il mutam in pagina, fiindca s-ar reincarca. ---
   function place() {
-    const video = $("video"), inPlayer = !$("viewPlayer").hidden, box = $("artBox"), on = !!queue[at] && !isFile(); document.body.classList.toggle("docked", on && !inPlayer); video.hidden = !on; if (!on) return;
+    const video = $("video"), inPlayer = !$("viewPlayer").hidden, box = $("artBox"), on = !!queue[at] && !isFile(); // Alegerea utilizatorului: in afara playerului videoclipul nu se vede. Apare doar la reclame sau cand cere o atingere.
+    const shown = on && (inPlayer || want && state !== 1 && state !== 3 && Date.now() - startedAt > 1500); document.body.classList.toggle("docked", shown && !inPlayer); video.classList.toggle("away", on && !shown); video.hidden = !on; if (!on) return;
     // In afara playerului: patratul cel mai mic permis de YouTube, in colt, deasupra miniplayerului.
     if (!inPlayer) { const m = $("mini").getBoundingClientRect(); Object.assign(video.style, { width: "200px", height: "200px", left: Math.max(8, m.right - 200) + "px", top: m.top - 208 + "px" }); return; }
     const r = box.getBoundingClientRect(), wide = box.offsetWidth, high = box.offsetHeight, w = Math.min(wide - 8, 960, Math.max(200, high) * 16 / 9), h = Math.max(200, w * 9 / 16);
