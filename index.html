@@ -845,7 +845,7 @@ const away = (() => {
   // --- Locul videoclipului: in player, sau deasupra miniplayerului pe celelalte pagini. Nu il mutam in pagina, fiindca s-ar reincarca. ---
   function place() {
     const video = $("video"), inPlayer = !$("viewPlayer").hidden, box = $("artBox"), on = !!queue[at] && !isFile(); // Alegerea utilizatorului: in afara playerului videoclipul nu se vede. Apare doar la reclame sau cand cere o atingere.
-    const shown = on && (inPlayer || want && state !== 1 && state !== 3 && Date.now() - startedAt > 1500); document.body.classList.toggle("docked", shown && !inPlayer); video.classList.toggle("away", on && !shown); video.hidden = !on; if (!on) return;
+    const shown = on && (inPlayer || want && state !== 1 && state !== 3 && Date.now() - startedAt > 4000); document.body.classList.toggle("docked", shown && !inPlayer); video.classList.toggle("away", on && !shown); video.hidden = !on; if (!on) return;
     // In afara playerului: patratul cel mai mic permis de YouTube, in colt, deasupra miniplayerului.
     if (!inPlayer) { const m = $("mini").getBoundingClientRect(); Object.assign(video.style, { width: "200px", height: "200px", left: Math.max(8, m.right - 200) + "px", top: m.top - 208 + "px" }); return; }
     const r = box.getBoundingClientRect(), wide = box.offsetWidth, high = box.offsetHeight, w = Math.min(wide - 8, 960, Math.max(200, high) * 16 / 9), h = Math.max(200, w * 9 / 16);
@@ -1412,7 +1412,7 @@ $("resume").onclick = async () => {
   resumeBusy = true; $("resume").disabled = true;
   const r = await api("POST", "/api/resume", { error: "Nu am putut relua muzica." });
   resumeBusy = false; $("resume").disabled = false;
-  if (r) { $("resume").hidden = true; resumeAt = Date.now(); chosen = ""; toast("Pornește…"); go("Player"); }
+  if (r) { $("resume").hidden = true; resumeAt = Date.now(); chosen = ""; toast("Pornește…"); }
 };
 
 // --- Trimite piesa. navigator.share cere https, asa ca aplicatia Android deschide ea meniul de trimitere. ---
@@ -1576,7 +1576,7 @@ const details = s => [s.artist, s.length].filter(Boolean).join(" · ");
 const count = n => n === 1 ? "1 melodie" : n === 0 || (n % 100 > 0 && n % 100 < 20) ? `${n} melodii` : `${n} de melodii`;
 
 async function started(request) {
-  if (await request) { toast("Pornește…"); go("Player"); chosen = ""; }
+  if (await request) { toast("Pornește…"); chosen = ""; }
 }
 
 $("searchForm").onsubmit = async e => {
