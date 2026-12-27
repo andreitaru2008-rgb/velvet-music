@@ -395,9 +395,9 @@
   @media (prefers-reduced-motion:reduce) { *, *::before, *::after, *::backdrop { transition:none !important; animation:none !important; } }
 
   /* Velvet oriunde */
-  #video { position:fixed; z-index:3; overflow:hidden; border-radius:16px; background:#000; box-shadow:0 0 0 2px #fff,0 10px 40px #0008; } #video iframe { display:block; width:100%; height:100%; border:0; }
+  #video { position:fixed; z-index:60; overflow:hidden; border-radius:16px; background:#000; box-shadow:0 0 0 2px #fff,0 10px 40px #0008; } #video iframe { display:block; width:100%; height:100%; border:0; }
   #video.away { opacity:0; pointer-events:none; z-index:-1; } .docked .page { padding-bottom:216px; } .away:not(.file) #art { width:min(100cqw,100cqh); height:min(100cqw,100cqh); max-height:none; aspect-ratio:auto; object-fit:cover; border:0; box-shadow:none; filter:blur(26px) saturate(1.3); opacity:.75; }
-  #deskOpen, #lock, #phone, #mic, .ios .vol { display:none !important; } #viewPc a.button { margin:4px 0 14px; }
+  #deskMic, #lock, #phone, body:not(.speech) #mic, .ios .vol, .ios #deskQuieter, .ios #deskLouder { display:none !important; } #viewPc a.button { margin:4px 0 14px; }
 </style>
 </head>
 <body>
@@ -557,13 +557,15 @@ const away = (() => {
   const goodId = id => typeof id === "string" && /^[\w-]{11}$/.test(id), text = (t, max = 200) => String(t ?? "").slice(0, max);
   const songOf = s => Array.isArray(s) ? { id: s[0], title: text(s[1]), artist: text(s[2]), length: text(s[3], 9), valid: true } : { id: s?.id, title: text(s?.title), artist: text(s?.artist), length: text(s?.length, 9), valid: true };
   const songsOf = list => (Array.isArray(list) ? list : []).map(songOf).filter(s => goodId(s.id));
+  const listId = id => typeof id === "string" && /^[\w-]{10,64}$/.test(id);
   function clean(d) {
     const home = u => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) && /(\.local|^localhost|^10(\.\d+){3}|^192\.168(\.\d+){2}|^172\.(1[6-9]|2\d|3[01])(\.\d+){2})$/.test(x.hostname) ? x.href : ""; } catch { return ""; } };
+    const cards = list => (Array.isArray(list) ? list : []).slice(0, 40).filter(c => listId(c.id)).map(c => ({ id: c.id, title: text(c.title), subtitle: text(c.subtitle), image: /^https:\/\//.test(c.image) ? text(c.image, 500) : "" }));
     const pack = s => [s.id, s.title, s.artist, s.length];
     return { at: Number(d.at) || 0, home: home(d.home), probe: home(d.probe),
       lists: (Array.isArray(d.lists) ? d.lists : []).slice(0, 200).map((l, i) => ({ id: /^[\w-]{1,80}$/.test(l.id) ? l.id : "pc" + i, auto: l.auto === true, name: text(l.name, 120), songs: songsOf(l.songs).map(pack) })).filter(l => l.name && l.songs.length),
       trending: songsOf(d.trending).map(pack), popular: songsOf(d.popular).map(pack), fresh: songsOf(d.fresh).map(pack),
-      artists: (Array.isArray(d.artists) ? d.artists : []).slice(0, 40).map(a => ({ id: "", title: text(a.title), subtitle: text(a.subtitle), image: /^https:\/\//.test(a.image) ? text(a.image, 500) : "" })) };
+      albums: cards(d.albums), charts: cards(d.charts), artists: (Array.isArray(d.artists) ? d.artists : []).slice(0, 40).map(a => ({ id: "", title: text(a.title), subtitle: text(a.subtitle), image: /^https:\/\//.test(a.image) ? text(a.image, 500) : "" })) };
   }
   const data = clean(read(STORE, {})), lists = data.lists.map(l => ({ ...l, songs: songsOf(l.songs) }));
   const trending = songsOf(data.trending), popular = songsOf(data.popular), fresh = songsOf(data.fresh);
@@ -585,7 +587,7 @@ const away = (() => {
   addEventListener("hashchange", receive);
 
   // --- Ce tine telefonul: playlisturi facute aici, aprecieri, istoric ---
-  const mine = { lists: [], likes: {}, log: [], searches: [], session: null, volume: 100, ...read(MINE, {}) }, save = () => keep(MINE, mine);
+  const mine = { linked: [], lists: [], likes: {}, log: [], searches: [], session: null, volume: 100, ...read(MINE, {}) }, save = () => keep(MINE, mine);
   const liked = id => mine.likes[id] ? mine.likes[id].on : !!lists.find(l => l.id === "LM")?.songs.some(s => s.id === id);
 
   // --- Fisierele mele: piese alese din telefon, tinute in browser; canta fara YouTube, fara videoclip si cu ecranul blocat ---
@@ -755,6 +757,68 @@ const away = (() => {
     mine.searches = [q, ...mine.searches.filter(x => plain(x) !== id)].slice(0, 8); save();
     return { songs, videos: videos.filter(v => !songs.some(s => s.id === v.id)) };
   }
+  /** Piesele unui playlist sau album public; o citire de 50 de piese consuma o unitate din 10.000 pe zi, nu o cautare. */
+  const read50 = new Map();
+  async function listSongs(id, most = 500) {
+    const had = read50.get(id); if (had && Date.now() - had.at < DAY / 4 && (had.songs.length < had.most || had.most >= most)) return had.songs; const songs = []; let page = "";
+    do {
+      const d = await google("playlistItems", { part: "snippet", playlistId: id, maxResults: "50", ...(page && { pageToken: page }) }); page = d.nextPageToken ?? "";
+      for (const x of d.items ?? []) { const s = x.snippet; if (goodId(s?.resourceId?.videoId) && s.videoOwnerChannelTitle) songs.push(found(s.resourceId.videoId, { title: s.title, channelTitle: s.videoOwnerChannelTitle })); }
+    } while (page && songs.length < most);
+    read50.set(id, { at: Date.now(), most, songs }); return songs;
+  }
+  const slim = songs => songs.map(s => [s.id, s.title, s.artist, s.length]), linked = () => mine.linked.map(l => ({ id: l.id, name: l.name, songs: songsOf(l.songs), linked: true }));
+  function learn(l) { for (const s of songsOf(l.songs)) if (!library.has(s.id)) library.set(s.id, s); }
+  for (const l of mine.linked) learn(l);
+  async function addLink(link) {
+    const id = link.trim().match(/(?:[?&]list=|^)([\w-]{10,64})(?:[&#\s]|$)/)?.[1]; if (!id || /^RD|^LM$|^WL$/.test(id)) return null;
+    const [songs, d] = await Promise.all([listSongs(id), google("playlists", { part: "snippet", id })]); if (!songs.length) return null;
+    const l = { id, name: text(d.items?.[0]?.snippet?.title.replace(/^Album - /, "") ?? "Playlist", 120), songs: slim(songs), at: Date.now() }; mine.linked = [...mine.linked.filter(x => x.id !== id), l]; learn(l); return save() ? l : null;
+  }
+  /** Ca pe PC, un playlist adaugat prin link se actualizeaza singur cand il deschizi. */
+  async function freshen(id) {
+    const l = mine.linked.find(x => x.id === id); if (!l || l.account || Date.now() - l.at < 3600000) return; l.at = Date.now();
+    try { const songs = await listSongs(id); if (songs.length) { l.songs = slim(songs); learn(l); save(); } } catch { /* ramane ce aveam */ }
+  }
+  // --- DJ automat: cate doua liste publice pentru fiecare stare, plus piesele tale de aceiasi artisti ---
+  const MOODS = { chill: ["muzica chill relaxare romania", "chill|relax|linist|calm|lofi|lo-fi"], antrenament: ["muzica sala antrenament", "antren|sala|gym|workout|sport|fitness"], petrecere: ["muzica petrecere romania", "petrec|party|chef|club|dance"],
+    gaming: ["gaming music", "gaming|joc|game"], concentrare: ["muzica pentru concentrare invatat", "focus|concentr|studi|invat|teme"], romantic: ["muzica de dragoste romaneasca", "romant|dragoste|iubi|love"] };
+  async function mood(id) {
+    const [q, hint] = MOODS[id] ?? []; if (!q) return null; const all = read("velvet-dj", {}); let pool = all[id] && Date.now() - all[id].at < 14 * DAY ? songsOf(all[id].songs) : null;
+    if (!pool) {
+      const d = await google("search", { part: "snippet", type: "playlist", maxResults: "4", q }), ids = (d.items ?? []).map(x => x.id?.playlistId).filter(listId), got = await Promise.all(ids.map(x => listSongs(x, 50).catch(() => [])));
+      pool = [...new Map(got.flatMap(x => x.slice(0, 50)).map(s => [s.id, s])).values()]; if (pool.length) keep("velvet-dj", { ...all, [id]: { at: Date.now(), songs: slim(pool) } });
+    }
+    const names = s => plain(s.artist).split(/ si | x | feat\.? |,|&/).map(x => x.trim()).filter(x => x.length > 2), artists = new Set(pool.flatMap(names)), known = new Set(pool.map(s => s.id)), word = new RegExp(hint), named = new Set([...lists, ...linked(), ...mine.lists].filter(l => word.test(plain(l.name))).flatMap(l => l.songs.map(s => s.id)));
+    const own = shuffle([...library.values()].filter(s => !files.has(s.id) && (known.has(s.id) || named.has(s.id) || names(s).some(a => artists.has(a))))).slice(0, 32), extra = shuffle(pool.filter(s => !library.has(s.id))).slice(0, 45 - own.length);
+    return own.length + extra.length ? { songs: shuffle([...own, ...extra]), mine: own.length } : null;
+  }
+  // --- Contul YouTube: conectare oficiala Google, doar citire. Permisiunea tine o ora si nu se salveaza; raman doar playlisturile. ---
+  const CLIENT = "", READ = "https://www.googleapis.com/auth/youtube.readonly", here = () => location.origin + location.pathname;
+  function signIn() {
+    const state = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, "0")).join(""); sessionStorage.setItem("cont", state);
+    location.href = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({ client_id: CLIENT, redirect_uri: here(), response_type: "token", scope: READ, state, prompt: "select_account" });
+  }
+  async function signedIn() {
+    const q = new URLSearchParams(location.hash.slice(1)); if (!q.has("state") || !q.has("access_token") && !q.has("error")) return;
+    history.replaceState(null, "", location.pathname); const right = sessionStorage.getItem("cont"); sessionStorage.removeItem("cont");
+    if (!right || q.get("state") !== right) { toast("Conectarea nu a fost pornită de aici. Încearcă din nou."); return; }
+    if (q.has("error")) { toast("Nu ai dat voie, deci nu am luat nimic."); return; }
+    const token = q.get("access_token"); toast("Îți aduc playlisturile…", 60000);
+    const ask = async (path, query) => { const r = await real("https://www.googleapis.com/youtube/v3/" + path + "?" + new URLSearchParams(query), { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
+    const all = async (path, query, most) => { const out = []; let page = ""; do { const d = await ask(path, { ...query, maxResults: "50", ...(page && { pageToken: page }) }); out.push(...d.items ?? []); page = d.nextPageToken ?? ""; } while (page && out.length < most); return out; };
+    try {
+      const own = (await all("playlists", { part: "snippet", mine: "true" }, 100)).filter(l => listId(l.id)).map(l => ({ id: l.id, name: text(l.snippet?.title, 120) })), got = []; let missed = 0;
+      for (const l of [{ id: "LL", name: "Apreciate pe YouTube" }, ...own]) try {
+        const songs = (await all("playlistItems", { part: "snippet", playlistId: l.id }, 500)).map(x => x.snippet).filter(s => goodId(s?.resourceId?.videoId) && s.videoOwnerChannelTitle).map(s => found(s.resourceId.videoId, { title: s.title, channelTitle: s.videoOwnerChannelTitle }));
+        if (songs.length) got.push({ id: l.id === "LL" ? "apreciate-youtube" : l.id, name: l.name, songs: slim(songs), at: Date.now(), account: true });
+      } catch { missed++; }
+      if (!got.length) { toast(missed ? "YouTube nu mi-a dat playlisturile. Încearcă din nou." : "Contul acesta nu are playlisturi cu piese."); return; }
+      const before = mine.linked, ids = new Set(got.map(l => l.id)); mine.linked = [...before.filter(l => !ids.has(l.id) && !(l.account && !missed)), ...got];
+      if (!save()) { mine.linked = before; save(); toast("Telefonul nu are loc pentru toate playlisturile."); return; }
+      got.forEach(learn); toast(`Am adus ${got.length === 1 ? "un playlist" : got.length + " playlisturi"} din contul tău.`); go("Lists");
+    } catch (e) { toast(e.message === "403" ? "Contul nu are canal YouTube sau accesul nu e permis." : "Nu am ajuns la YouTube. Încearcă din nou."); }
+  }
   function askKey(q) {
     $("keysTitle").textContent = "Căutarea pe YouTube"; const input = make("input", { id: "ytKey", type: "password", placeholder: "Cheia YouTube", autocomplete: "off" }); input.setAttribute("aria-label", "Cheia YouTube");
     $("keysBody").replaceChildren(make("p", { textContent: "Vine singură din Velvet, când atingi acasă „Ia muzica cu tine”. O poți lipi și aici, o singură dată." }), make("form", { onsubmit: e => {
@@ -808,7 +872,12 @@ const away = (() => {
     if (path === "/api/search") return json(await search(q.get("q").trim()));
     if (path === "/api/suggest") { const songs = local(q.get("q"), 6), w = plain(q.get("q")); return json({ songs, texts: [], artists: [...new Set(local(q.get("q"), 60).map(s => s.artist))].filter(x => plain(x).startsWith(w)).slice(0, 2).map(name => ({ name, about: "În muzica ta", image: "" })) }); }
     if (path === "/api/play") return done(startOne(body));
-    if (path === "/api/home") { const top = await tops(); return top.length + popular.length ? json({ trending: top, popular, albums: [], charts: [], artists: data.artists }) : json(null); }
+    if (path === "/api/home") { const top = await tops(); return top.length + popular.length ? json({ trending: top, popular, albums: data.albums, charts: data.charts, artists: data.artists }) : json(null); }
+    if (path === "/api/home/play" && listId(q.get("list")) && !["trending", "popular"].includes(q.get("list"))) return done(start(await listSongs(q.get("list"), 200), 0, mix));
+    if (a === "dj") { const m = await mood(b); if (!m) return done(false); start(m.songs); return json({ total: m.songs.length, mine: m.mine }); }
+    if (path === "/api/linked") { const l = await addLink(q.get("link")); return l ? json({ name: l.name }) : done(false); }
+    if (a === "linked") { mine.linked = mine.linked.filter(x => x.id !== b); return done(save()); }
+    if (path === "/api/synced/refresh" && q.has("list")) { await freshen(q.get("list")); return done(); }
     if (path === "/api/home/play") return done(start(q.get("list") === "popular" ? popular : await tops(), 0, mix));
     if (path === "/api/daily") return json(daily());
     if (path === "/api/daily/next") { dailyTurn++; return json(daily()); }
@@ -826,10 +895,10 @@ const away = (() => {
     if (path === "/api/queue") { if (!get) change(q.get("do"), q.get("song"), num("index")); return json(queueNow()); }
     if (path === "/api/auto") { const own = likesList(); return json([...(files.size ? [filesList()] : []), ...(own.songs.length ? [own] : []), ...lists.filter(l => l.auto)]); }
     if (a === "files" && method === "DELETE") { await dropFile(b); return done(); }
-    if (path === "/api/synced") return q.has("have") ? done() : json({ at: data.at || null, error: null, playlists: lists.filter(l => !l.auto) }, { "X-Version": "1" });
+    if (path === "/api/synced") return q.has("have") ? done() : json({ at: data.at || null, error: null, playlists: [...lists.filter(l => !l.auto && !mine.linked.some(x => x.id === l.id)), ...linked()] }, { "X-Version": "1" });
     if (path === "/api/playlists" && get) return json(mine.lists);
     if (path === "/api/playlists") { const id = "tel" + Date.now(); mine.lists.push({ id, name: text(q.get("name"), 60), songs: [] }); return save() ? json({ id }) : done(false); }
-    if (c === "play" && ["synced", "auto", "playlists"].includes(a)) { const l = [...mine.lists, ...lists, likesList(), filesList()].find(x => x.id === b); return done(!!l && start(l.songs, Math.max(0, q.has("song") ? l.songs.findIndex(s => s.id === q.get("song")) : num("from") || 0), mix)); }
+    if (c === "play" && ["synced", "auto", "playlists"].includes(a)) { const l = [...mine.lists, ...linked(), ...lists, likesList(), filesList()].find(x => x.id === b); return done(!!l && start(l.songs, Math.max(0, q.has("song") ? l.songs.findIndex(s => s.id === q.get("song")) : num("from") || 0), mix)); }
     if (a === "playlists") {
       const l = mine.lists.find(x => x.id === b); if (!l) return done(false);
       if (!c) mine.lists = mine.lists.filter(x => x !== l); else if (d) l.songs = l.songs.filter(s => s.id !== d); else if (!l.songs.some(s => s.id === body.id)) l.songs.push(songOf(body));
@@ -839,7 +908,7 @@ const away = (() => {
   }
   window.fetch = async (input, init = {}) => {
     if (typeof input !== "string" || !input.startsWith("/api/")) return real(input, init);
-    const u = new URL(input, location.origin); return answer((init.method ?? "GET").toUpperCase(), u.pathname, u.searchParams, init.body ? JSON.parse(init.body) : null);
+    const u = new URL(input, location.origin); try { return await answer((init.method ?? "GET").toUpperCase(), u.pathname, u.searchParams, init.body ? JSON.parse(init.body) : null); } catch (e) { console.warn(e); return new Response(null, { status: 502 }); }
   };
 
   // --- Locul videoclipului: in player, sau deasupra miniplayerului pe celelalte pagini. Nu il mutam in pagina, fiindca s-ar reincarca. ---
@@ -853,29 +922,32 @@ const away = (() => {
   }
 
   // --- Pagina PC: merge doar acasa ---
-  let near = false;
-  async function look() {
-    if (!data.probe) return; let ok = false;
-    try { await real(data.probe, { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(4000) }); ok = true; } catch { /* plecat, PC oprit sau fara certificatul Velvet */ }
-    if (ok !== near) { near = ok; pc(false); }
-  }
-  function pc(check = true) {
-    if ($("viewPc").hidden) return; const link = make("a", { className: "button", textContent: "Deschide Velvet de acasă" }); if (data.home) link.href = data.home;
-    $("viewPc").replaceChildren(make("h2", { textContent: "PC" }), make("p", { className: "hint", textContent: near ? "Ești acasă. Poți controla PC-ul." : "Opțiunile de mai jos merg doar pe internetul de acasă, cu PC-ul pornit." }), ...(data.home ? [link] : []),
-      ...Object.entries(PARTS).map(([, name]) => { const b = make("button", { className: "choice", disabled: !near, onclick: () => { location.href = data.home; } }, icon(MONITOR), make("span", {}, name, make("small", { textContent: near ? "Se deschide în Velvet de acasă" : "Doar acasă" }))); return b; }));
-    if (check) look();
+  function pc() {
+    if ($("viewPc").hidden) return; const open = part => { location.href = data.home + "#pc" + (part ? "-" + part : ""); };
+    $("viewPc").replaceChildren(make("h2", { textContent: "PC" }), make("p", { className: "hint", textContent: data.home ? "Merge pe internetul de acasă, cu PC-ul pornit. Atinge ce vrei și se deschide în Velvet." : "Ca să meargă, adu întâi legătura cu PC-ul: acasă, deschide Velvet pe telefon, Playlist-uri → „Ia muzica cu tine”." }),
+      ...(data.home ? [make("div", { className: "actions" }, make("button", { className: "main", textContent: "Deschide Velvet de acasă", onclick: () => open("") }))] : []),
+      ...Object.entries(PARTS).map(([part, name]) => make("button", { className: "choice", disabled: !data.home, onclick: () => open(part) }, icon(MONITOR), make("span", {}, name, make("small", { textContent: data.home ? "Se deschide în Velvet" : "Doar acasă" })))));
   }
 
   /** Dupa ce pagina e gata. */
   function begin() {
-    document.body.classList.add("away"); document.body.classList.toggle("ios", apple);
+    document.body.classList.add("away"); document.body.classList.toggle("ios", apple); document.body.classList.toggle("speech", !!Speech);
     new MutationObserver(place).observe($("viewPlayer"), { attributes: true, attributeFilter: ["hidden"] }); const size = new ResizeObserver(place); for (const id of ["artBox", "mini"]) size.observe($(id)); $("musicPick").onchange = e => { const list = [...e.target.files]; e.target.value = ""; if (list.length) takeFiles(list); }; addEventListener("resize", place); setInterval(place, 500); place();
     document.addEventListener("visibilitychange", () => { if (document.hidden) remember(); });
-    const said = sessionStorage.getItem("adus"); if (said) { sessionStorage.removeItem("adus"); toast(said); } receive();
+    const said = sessionStorage.getItem("adus"); if (said) { sessionStorage.removeItem("adus"); toast(said); } receive(); signedIn();
+  }
+  // --- Ecran aprins in modul birou, si cautare cu vocea unde browserul o are ---
+  let lamp = null, lampOn = false;
+  async function wake(on) { lampOn = on; try { if (!on) { await lamp?.release(); lamp = null; } else if (!lamp || lamp.released) lamp = await navigator.wakeLock?.request("screen"); if (!lampOn) { await lamp?.release(); lamp = null; } } catch { /* telefonul nu permite */ } }
+  const Speech = window.SpeechRecognition ?? window.webkitSpeechRecognition; let hears = null;
+  function listen() {
+    if (hears) { hears.stop(); return; } hears = new Speech(); hears.lang = "ro-RO"; $("mic").classList.add("on"); toast("Te ascult…", 8000);
+    hears.onresult = e => { $("query").value = e.results[0][0].transcript; toast("Am înțeles."); $("searchForm").requestSubmit(); }; hears.onerror = e => toast(e.error === "not-allowed" || e.error === "service-not-allowed" ? "Permite microfonul pentru site, din setările browserului." : "Nu am înțeles. Încearcă din nou."); hears.onend = () => { hears = null; $("mic").classList.remove("on"); };
+    try { hears.start(); } catch { hears = null; $("mic").classList.remove("on"); }
   }
   const thumb = id => files.has(id) ? files.get(id).cover : `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
   const section = rows => [make("h3", { textContent: "Fișierele mele" }), make("p", { className: "sync", textContent: "Piese pe care le ai în telefon. Cântă fără videoclip, fără reclame și fără internet." }), ...rows, make("div", { className: "actions" }, make("button", { textContent: "Adaugă piese din telefon", onclick: () => $("musicPick").click() }))];
-  return { thumb, section, look: { theme: "auto", ...read(LOOKS, {}) }, begin, pc, choose: s => { coming = songOf(s); }, home: () => data.home, at: () => data.at, art: hd => isFile() ? files.get(queue[at].id).cover || "icon.png" : queue[at] ? `https://i.ytimg.com/vi/${queue[at].id}/${hd ? "maxresdefault" : "mqdefault"}.jpg` : "" };
+  return { account: () => CLIENT ? [row("", mine.linked.some(l => l.account) ? "Actualizează din contul YouTube" : "Conectează-te cu YouTube", "Aduce playlisturile tale. Doar citire, nu schimbă nimic în cont", signIn)] : [], wake, listen, thumb, section, look: { theme: "auto", ...read(LOOKS, {}) }, begin, pc, choose: s => { coming = songOf(s); }, home: () => data.home, at: () => data.at, art: hd => isFile() ? files.get(queue[at].id).cover || "icon.png" : queue[at] ? `https://i.ytimg.com/vi/${queue[at].id}/${hd ? "maxresdefault" : "mqdefault"}.jpg` : "" };
 })();
 </script>
 <script>
@@ -1673,7 +1745,7 @@ async function hear() {
   if (r?.status === "ok" && r.text) { $("query").value = r.text; $("searchForm").requestSubmit(); return; }
   said.textContent = HEAR_HELP[r?.status] ?? "PC-ul nu a răspuns. Încearcă din nou."; done.disabled = false; done.textContent = "Încearcă din nou"; done.onclick = hear;
 }
-$("mic").onclick = () => {
+$("mic").onclick = () => { away.listen(); return;
   if (isSecureContext && navigator.mediaDevices && window.MediaRecorder && !inApp) { hear(); return; }
   $("query").value = ""; $("query").focus(); dictating = Date.now() + 60000; searchRun++;
   // Sus, sub camp: jos l-ar acoperi tastatura.
@@ -2568,6 +2640,7 @@ function showPc(pc) {
   const key = JSON.stringify([pc.devices, pc.pending, pc.apps, pc.micMuted, pc.busy, pc.duck, pc.scenes]);
   if (key === pcShown && $("viewPc").firstChild) { if ($("countdown")) $("countdown").textContent = countdown(pc); return; }
   pcShown = key;
+  if (pcPart) setTimeout(() => { [...$("viewPc").querySelectorAll("h3")].find(h => h.textContent.startsWith(pcPart))?.scrollIntoView(); pcPart = null; }, 300);
   const power = action => api("POST", "/api/pc/power", { query: { action } });
   const parts = {};
   const top = [make("h2", { textContent: "PC" }),
@@ -2724,7 +2797,7 @@ setInterval(async () => {
     }
   } catch { /* incercam din nou peste 2 secunde */ }
 }, 2000);
-const syncText = () => away.at() ? "Luate din Velvet " + ago(away.at()) : "Acasă, deschide Velvet, intră la Playlist-uri și atinge „Ia muzica cu tine”. Playlisturile ajung aici.";
+const syncText = () => away.at() ? "Luate din Velvet " + ago(away.at()) : "Acasă, deschide Velvet, intră la Playlist-uri și atinge „Ia muzica cu tine”. Sau lipește linkul unui playlist public.";
 async function loadLists() {
   const [own, account, made] = await Promise.all([api("GET", "/api/playlists"), api("GET", "/api/synced"), api("GET", "/api/auto")]);
   if (!own || !account) return;
@@ -2752,12 +2825,12 @@ function showLists() {
     const open = p => row(p.songs?.[0]?.id, p.name, !p.songs ? "Se încarcă melodiile…" : count(p.songs.length),
       () => { openList = p.id; enter(page); showLists(); page.scrollTop = 0; askSync(); });
     page.replaceChildren(make("h2", { textContent: "Playlist-uri" }),
-      ...(away.home() ? [row("", "Actualizează muzica", "Merge acasă: deschide Velvet și atinge „Ia muzica cu tine”", () => { location.href = away.home(); })] : []),
+      ...away.account(), ...(away.home() ? [row("", "Actualizează muzica", "Merge acasă: deschide Velvet și atinge „Ia muzica cu tine”", () => { location.href = away.home(); })] : []),
       row("", "Statisticile tale", "Topul tău pe săptămână și pe lună", () => { openList = "stats"; enter(page); showStats(); page.scrollTop = 0; }),
       ...away.section(auto.filter(p => p.id === "fisiere").map(open)), ...(auto.some(p => p.id !== "fisiere") ? [make("h3", { textContent: "Făcute automat" }), ...auto.filter(p => p.id !== "fisiere").map(p => p.songs.length ? open(p)
         : row("", p.name, p.id === "auto-top" ? "Apare după ce asculți o piesă de două ori" : "Apare la două săptămâni după ce ai ascultat ceva", () => toast("Încă nu are melodii.")))] : []),
-      make("h3", { textContent: "De pe PC-ul tău" }),
-      make("p", { className: "sync", id: "syncText", textContent: syncText() }),
+      make("h3", { textContent: "Din YouTube Music" }),
+      make("p", { className: "sync", id: "syncText", textContent: syncText() }), linkForm(),
       ...synced.playlists.map(open),
       make("h3", { textContent: "Create pe telefon" }), createForm(loadLists), ...lists.map(open));
     return;
@@ -2853,11 +2926,11 @@ async function loadHome() {
 const DJ = [["chill", "Chill"], ["antrenament", "Antrenament"], ["petrecere", "Petrecere"], ["gaming", "Gaming"], ["concentrare", "Concentrare"], ["romantic", "Romantic"]];
 async function playMood(id, name, button) {
   button.disabled = true; toast(`Aleg piese pentru ${name}…`);
-  const r = await api("POST", `/api/dj/${id}/play`, { error: "Nu am găsit piese acum. Verifică internetul PC-ului." });
+  const r = await api("POST", `/api/dj/${id}/play`, { error: "Nu am găsit piese acum. Poate s-au terminat căutările pe azi." });
   button.disabled = false;
   if (!r) return;
   const { total, mine } = await r.json();
-  go("Player"); chosen = ""; toast(mine ? `${name}: ${mine} din piesele tale și ${total - mine} noi` : `${name}: ${count(total)} noi. N-am găsit potrivite printre ale tale.`);
+  chosen = ""; toast(mine ? `${name}: ${mine} din piesele tale și ${total - mine} noi` : `${name}: ${count(total)} noi. N-am găsit potrivite printre ale tale.`);
 }
 // --- Piesa zilei: una noua pe zi, dupa ce asculti ---
 const dailyBox = make("div"); let dailyShown = "", dailyAt = 0;
@@ -2924,6 +2997,8 @@ function showHome(h) {
     make("b", { textContent: c.title }), ...(c.subtitle ? [make("span", { textContent: c.subtitle })] : []));
   const cards = list => make("div", { className: "shelf cards" }, ...list.map(c => card(c, () => all(c.id))));
   const [first, ...rest] = h.trending, parts = [dailyBox, discoverBox];
+  parts.push(make("h3", { textContent: "DJ automat" }), make("p", { className: "sync", textContent: "Alege starea. Fac o coadă din piesele tale, plus câteva noi." }),
+    make("div", { className: "tags" }, ...DJ.map(([id, name]) => make("button", { textContent: name, onclick: e => playMood(id, name, e.currentTarget) }))));
   if (first) {
     const hero = make("button", { className: "hero", onclick: () => play(first) },
       make("img", { src: `https://i.ytimg.com/vi/${first.id}/hqdefault.jpg`, alt: "" }),
@@ -2940,6 +3015,9 @@ function showHome(h) {
   if (h.charts.length) parts.push(head("Topuri România"), cards(h.charts));
   $("viewHome").replaceChildren(...parts);
 }
+// Site-ul „Velvet oriunde” deschide direct o sectiune: #pc sau #pc-mixer.
+const pcLink = location.hash.match(/^#pc(?:-(\w+))?$/); let pcPart = PARTS[pcLink?.[1]];
+if (pcLink) history.replaceState(null, "", location.pathname + location.search);
 loadPc = () => away.pc();
 applyLook();
 go(ui.start);
@@ -3094,7 +3172,7 @@ function deskSay(text) {
 // O pagina http nu poate cere ecran mereu aprins, dar telefoanele nu se sting cat timp ruleaza un video. Aplicatia Android o face singura.
 const awake = $("awake");
 awake.ontimeupdate = () => { if (awake.currentTime > 2) awake.currentTime = Math.random(); }; // nu "loop": iPhone-ul ignora clipurile repetate
-function stayAwake() { if (!inApp) { if (!awake.getAttribute("src")) awake.src = "/awake.mp4?k=" + KEY; awake.play().catch(() => {}); } }
+function stayAwake() { away.wake(true); }
 // Pe iPhone modul birou nu atinge nici adresa, nici ecranul complet: acolo il inchideau singure dupa o clipa.
 const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
 const note = text => fetch(url("/api/note", { text }), { method: "POST" }).catch(() => {});
@@ -3103,7 +3181,7 @@ function deskShow(on) {
   $("desk").hidden = !on;
   if (on) sessionStorage.setItem("desk", Date.now()); else sessionStorage.removeItem("desk");
   followMixer();
-  if (!on) { awake.pause(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); return; }
+  if (!on) { away.wake(false); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); return; }
   showDesk(); deskTick(); readQueue(); loadPc();
 }
 addEventListener("hashchange", () => { if (!apple) deskShow(location.hash === "#birou"); });
